@@ -13,10 +13,11 @@
  * limitations under the License.
 */
 
-using System;
 using Newtonsoft.Json;
 using QuantConnect.Orders;
 using QuantConnect.Packets;
+using QuantConnect.Statistics;
+using System;
 using System.Collections.Generic;
 
 namespace QuantConnect
@@ -72,7 +73,7 @@ namespace QuantConnect
         public IDictionary<string, string> State { get; set; }
 
         /// <summary>
-        /// Server status information, including CPU/RAM usage, ect...
+        /// Server status information, including CPU/RAM usage, etc...
         /// </summary>
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public IDictionary<string, string> ServerStatistics { get; set; }
@@ -82,6 +83,18 @@ namespace QuantConnect
         /// </summary>
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public AlgorithmConfiguration AlgorithmConfiguration { get; set; }
+
+        /// <summary>
+        /// Rolling window detailed statistics.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public AlgorithmPerformance TotalPerformance { get; set; }
+
+        /// <summary>
+        /// Backtest analysis results.
+        /// </summary>
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public IReadOnlyList<Analysis> Analysis { get; set; }
 
         /// <summary>
         /// Creates new empty instance
@@ -103,6 +116,9 @@ namespace QuantConnect
             OrderEvents = parameters.OrderEvents;
             AlgorithmConfiguration = parameters.AlgorithmConfiguration;
             State = parameters.State;
+            TotalPerformance = parameters.TotalPerformance;
+            Analysis = parameters.Analysis;
+            ServerStatistics = parameters.ServerStatistics;
         }
     }
 }

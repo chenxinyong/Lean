@@ -58,6 +58,8 @@ namespace QuantConnect.Lean.Engine.Results
 
         private readonly TimeSpan _storeInsightPeriod;
 
+        private readonly HoldingsChangeMonitor _holdingsChangeMonitor = new();
+
         private DateTime _nextPortfolioMarginUpdate;
         private DateTime _previousPortfolioMarginUpdate;
         private readonly TimeSpan _samplePortfolioPeriod;
@@ -108,6 +110,9 @@ namespace QuantConnect.Lean.Engine.Results
             _currentUtcDate = utcNow.Date;
 
             _nextPortfolioMarginUpdate = utcNow.RoundDown(_samplePortfolioPeriod).Add(_samplePortfolioPeriod);
+
+            _holdingsChangeMonitor.Monitor(parameters.TransactionHandler);
+
             base.Initialize(parameters);
         }
 
@@ -183,7 +188,6 @@ namespace QuantConnect.Lean.Engine.Results
 
                     //Create and send back the changes in chart since the algorithm started.
                     var deltaCharts = new Dictionary<string, Chart>();
-                    Log.Debug("LiveTradingResultHandler.Update(): Build delta charts");
                     var performanceCharts = new Dictionary<string, Chart>();
                     lock (ChartLock)
                     {
@@ -210,31 +214,36 @@ namespace QuantConnect.Lean.Engine.Results
                             }
                         }
                     }
-                    Log.Debug("LiveTradingResultHandler.Update(): End build delta charts");
 
                     //Profit loss changes, get the banner statistics, summary information on the performance for the headers.
                     var serverStatistics = GetServerStatistics(utcNow);
                     var holdings = GetHoldings(Algorithm.Securities.Values, Algorithm.SubscriptionManager.SubscriptionDataConfigService);
 
                     //Add the algorithm statistics first.
-                    Log.Debug("LiveTradingResultHandler.Update(): Build run time stats");
 
-                    var summary = GenerateStatisticsResults(performanceCharts).Summary;
-                    var runtimeStatistics = GetAlgorithmRuntimeStatistics(summary);
-                    Log.Debug("LiveTradingResultHandler.Update(): End build run time stats");
+                    var statistics = GenerateStatisticsResults(performanceCharts);
+                    var runtimeStatistics = GetAlgorithmRuntimeStatistics(statistics.Summary);
 
+                    AlgorithmPerformance algorithmPerformance;
+                    {
+                        var stopwatch = Stopwatch.StartNew();
+                        var deltaTrades = GetDeltaTrades(statistics.TotalPerformance.ClosedTrades, LastTradeId, shouldStop: _ => stopwatch.ElapsedMilliseconds > 15);
+                        algorithmPerformance = new AlgorithmPerformance(statistics.TotalPerformance) { ClosedTrades = deltaTrades };
+                    }
 
                     // since we're sending multiple packets, let's do it async and forget about it
                     // chart data can get big so let's break them up into groups
-                    var splitPackets = SplitPackets(deltaCharts, deltaOrders, holdings, Algorithm.Portfolio.CashBook, runtimeStatistics, serverStatistics, deltaOrderEvents);
+                    var splitPackets = SplitPackets(deltaCharts, deltaOrders, holdings, Algorithm.Portfolio.CashBook, runtimeStatistics, serverStatistics, deltaOrderEvents, algorithmPerformance);
 
                     foreach (var liveResultPacket in splitPackets)
                     {
                         MessagingHandler.Send(liveResultPacket);
                     }
 
-                    //Send full packet to storage.
-                    if (utcNow > _nextChartsUpdate)
+                    // Send full packet to storage. Holdings changes not yet persisted force a store once they
+                    // have settled for the configured delay, so the stored results reflect fills quickly
+                    // instead of waiting for the next scheduled store
+                    if (utcNow > _nextChartsUpdate || _holdingsChangeMonitor.ShouldForceStore(utcNow))
                     {
                         Log.Debug("LiveTradingResultHandler.Update(): Pre-store result");
                         var chartComplete = new Dictionary<string, Chart>();
@@ -252,8 +261,12 @@ namespace QuantConnect.Lean.Engine.Results
 
                         var deltaStatistics = new Dictionary<string, string>();
                         var orders = new Dictionary<int, Order>(TransactionHandler.Orders);
-                        var complete = new LiveResultPacket(_job, new LiveResult(new LiveResultParameters(chartComplete, orders, Algorithm.Transactions.TransactionRecord, holdings, Algorithm.Portfolio.CashBook, deltaStatistics, runtimeStatistics, orderEvents, serverStatistics, state: GetAlgorithmState())));
+                        var complete = new LiveResultPacket(_job, new LiveResult(new LiveResultParameters(chartComplete, orders,
+                            Algorithm.Transactions.TransactionRecord, holdings, Algorithm.Portfolio.CashBook, deltaStatistics,
+                            runtimeStatistics, orderEvents, statistics.TotalPerformance, serverStatistics,
+                            algorithmConfiguration: CreateAlgorithmConfiguration(), state: GetAlgorithmState())));
                         StoreResult(complete);
+                        _holdingsChangeMonitor.MarkStored();
                         _nextChartsUpdate = DateTime.UtcNow.Add(ChartUpdateInterval);
                         Log.Debug("LiveTradingResultHandler.Update(): End-store result");
                     }
@@ -332,21 +345,7 @@ namespace QuantConnect.Lean.Engine.Results
                     if (utcNow > _nextChartTrimming)
                     {
                         Log.Debug("LiveTradingResultHandler.Update(): Trimming charts");
-                        var timeLimitUtc = utcNow.AddDays(-2);
-                        lock (ChartLock)
-                        {
-                            foreach (var chart in Charts)
-                            {
-                                foreach (var series in chart.Value.Series)
-                                {
-                                    // trim data that's older than 2 days
-                                    series.Value.Values =
-                                        (from v in series.Value.Values
-                                         where v.Time > timeLimitUtc
-                                         select v).ToList();
-                                }
-                            }
-                        }
+                        TrimCharts(utcNow);
                         _nextChartTrimming = DateTime.UtcNow.AddMinutes(10);
                         Log.Debug("LiveTradingResultHandler.Update(): Finished trimming charts");
                     }
@@ -376,6 +375,85 @@ namespace QuantConnect.Lean.Engine.Results
         {
             // Update the status json file every X
             _nextStatusUpdate = DateTime.UtcNow.AddMinutes(10);
+        }
+
+        /// <summary>
+        /// Trims old points from each chart series. The statistics series (equity, return and benchmark) keep
+        /// full resolution for the last 2 days and a daily sample for up to 2 years. Every other series keeps
+        /// only the last 2 days.
+        /// </summary>
+        protected virtual void TrimCharts(DateTime utcNow)
+        {
+            var fullResolutionLimit = utcNow.AddDays(-2);
+            var dailySampleLimit = utcNow.AddDays(-730);
+
+            lock (ChartLock)
+            {
+                foreach (var chart in Charts)
+                {
+                    foreach (var series in chart.Value.Series)
+                    {
+                        var isStatisticsSeries =
+                            (chart.Key == StrategyEquityKey && (series.Key == EquityKey || series.Key == ReturnKey)) ||
+                            (chart.Key == BenchmarkKey && series.Key == BenchmarkKey);
+
+                        if (isStatisticsSeries)
+                        {
+                            series.Value.Values = TrimToDailySample(series.Value.Values, fullResolutionLimit, dailySampleLimit);
+                        }
+                        else
+                        {
+                            series.Value.Values = series.Value.Values
+                                .Where(point => point.Time > fullResolutionLimit)
+                                .ToList();
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Keeps all points within the full resolution limit, then one aggregated point per day down to the daily sample limit, and drops the rest
+        /// </summary>
+        private static List<ISeriesPoint> TrimToDailySample(List<ISeriesPoint> values, DateTime fullResolutionLimit, DateTime dailySampleLimit)
+        {
+            var dailySamples = values
+                .Where(point => point.Time > dailySampleLimit && point.Time <= fullResolutionLimit)
+                .GroupBy(point => point.Time.Date)
+                .Select(AggregateDailySample);
+
+            var fullResolution = values.Where(point => point.Time > fullResolutionLimit);
+
+            return dailySamples.Concat(fullResolution).ToList();
+        }
+
+        /// <summary>
+        /// Aggregates a single day's points into one, keeping the full OHLC for candlestick series
+        /// </summary>
+        private static ISeriesPoint AggregateDailySample(IEnumerable<ISeriesPoint> dayPoints)
+        {
+            ISeriesPoint last = null;
+            Candlestick aggregated = null;
+            foreach (var point in dayPoints)
+            {
+                last = point;
+                if (point is Candlestick candlestick)
+                {
+                    aggregated ??= new Candlestick();
+                    aggregated.Update(candlestick.Open);
+                    aggregated.Update(candlestick.High);
+                    aggregated.Update(candlestick.Low);
+                    aggregated.Update(candlestick.Close);
+                }
+            }
+
+            if (aggregated == null)
+            {
+                return last;
+            }
+
+            aggregated.Time = last.Time;
+            return aggregated;
         }
 
         /// <summary>
@@ -446,6 +524,8 @@ namespace QuantConnect.Lean.Engine.Results
                     runtimeStatistics: runtimeStatistics,
                     orderEvents: null, // we stored order events separately
                     serverStatistics: serverStatistics,
+                    // stored from the start so it's available to the user while the algorithm is running
+                    algorithmConfiguration: Algorithm != null ? CreateAlgorithmConfiguration() : null,
                     state: algorithmState));
 
                 SaveResults($"{AlgorithmId}.json", result);
@@ -466,7 +546,8 @@ namespace QuantConnect.Lean.Engine.Results
             CashBook cashbook,
             SortedDictionary<string, string> runtimeStatistics,
             Dictionary<string, string> serverStatistics,
-            List<OrderEvent> deltaOrderEvents)
+            List<OrderEvent> deltaOrderEvents,
+            AlgorithmPerformance algorithmPerformance)
         {
             // break the charts into groups
             var current = new Dictionary<string, Chart>();
@@ -521,6 +602,12 @@ namespace QuantConnect.Lean.Engine.Results
                 result = result.Concat(new[] { new LiveResultPacket(_job, new LiveResult { Orders = deltaOrders, OrderEvents = deltaOrderEvents }) });
             }
 
+            // only send trades packet if there is actually any update
+            if (algorithmPerformance.ClosedTrades != null && algorithmPerformance.ClosedTrades.Count > 0)
+            {
+                result = result.Concat(new[] { new LiveResultPacket(_job, new LiveResult { TotalPerformance = algorithmPerformance }) });
+            }
+
             return result;
         }
 
@@ -533,6 +620,7 @@ namespace QuantConnect.Lean.Engine.Results
         public void DebugMessage(string message)
         {
             if (Messages.Count > 500) return; //if too many in the queue already skip the logging.
+            message = FormatMessage(message);
             Messages.Enqueue(new DebugPacket(_job.ProjectId, AlgorithmId, CompileId, message));
             AddToLogStore(message);
         }
@@ -543,6 +631,7 @@ namespace QuantConnect.Lean.Engine.Results
         /// <param name="message">Message we'd like shown in console.</param>
         public void SystemDebugMessage(string message)
         {
+            message = FormatMessage(message);
             Messages.Enqueue(new SystemDebugPacket(_job.ProjectId, AlgorithmId, CompileId, message));
             AddToLogStore(message);
         }
@@ -557,6 +646,7 @@ namespace QuantConnect.Lean.Engine.Results
         {
             //Send the logging messages out immediately for live trading:
             if (Messages.Count > 500) return;
+            message = FormatMessage(message);
             Messages.Enqueue(new LogPacket(AlgorithmId, message));
             AddToLogStore(message);
         }
@@ -569,6 +659,7 @@ namespace QuantConnect.Lean.Engine.Results
         public void ErrorMessage(string message, string stacktrace = "")
         {
             if (Messages.Count > 500) return;
+            message = FormatMessage(message);
             Messages.Enqueue(new HandledErrorPacket(AlgorithmId, message, stacktrace));
             AddToLogStore(message + (!string.IsNullOrEmpty(stacktrace) ? ": StackTrace: " + stacktrace : string.Empty));
         }
@@ -580,6 +671,7 @@ namespace QuantConnect.Lean.Engine.Results
         /// <param name="stacktrace">Associated error stack trace.</param>
         public virtual void RuntimeError(string message, string stacktrace = "")
         {
+            message = FormatMessage(message);
             Messages.Enqueue(new RuntimeErrorPacket(_job.UserId, AlgorithmId, message, stacktrace));
             AddToLogStore(message + (!string.IsNullOrEmpty(stacktrace) ? ": StackTrace: " + stacktrace : string.Empty));
             SetAlgorithmState(message, stacktrace);
@@ -613,7 +705,6 @@ namespace QuantConnect.Lean.Engine.Results
                 return;
             }
 
-            Log.Debug("LiveTradingResultHandler.Sample(): Sampling " + chartName + "." + seriesName);
             lock (ChartLock)
             {
                 //Add a copy locally:
@@ -633,7 +724,6 @@ namespace QuantConnect.Lean.Engine.Results
                 //Add our value:
                 series.Values.Add(value);
             }
-            Log.Debug("LiveTradingResultHandler.Sample(): Done sampling " + chartName + "." + seriesName);
         }
 
         /// <summary>
@@ -643,7 +733,6 @@ namespace QuantConnect.Lean.Engine.Results
         /// <seealso cref="Sample(string,string,int,SeriesType,ISeriesPoint,string)"/>
         protected void SampleRange(IEnumerable<Chart> updates)
         {
-            Log.Debug("LiveTradingResultHandler.SampleRange(): Begin sampling");
             lock (ChartLock)
             {
                 foreach (var update in updates)
@@ -679,7 +768,6 @@ namespace QuantConnect.Lean.Engine.Results
                     }
                 }
             }
-            Log.Debug("LiveTradingResultHandler.SampleRange(): Finished sampling");
         }
 
         /// <summary>
@@ -724,11 +812,7 @@ namespace QuantConnect.Lean.Engine.Results
             Log.Debug("LiveTradingResultHandler.RuntimeStatistic(): Begin setting statistic");
             lock (RuntimeStatistics)
             {
-                if (!RuntimeStatistics.ContainsKey(key))
-                {
-                    RuntimeStatistics.Add(key, value);
-                }
-                RuntimeStatistics[key] = value;
+                TrySetRuntimeStatistic(key, value);
             }
             Log.Debug("LiveTradingResultHandler.RuntimeStatistic(): End setting statistic");
         }
@@ -743,6 +827,7 @@ namespace QuantConnect.Lean.Engine.Results
             {
                 var endTime = DateTime.UtcNow;
                 var endState = GetAlgorithmState(endTime);
+                var serverStatistics = GetServerStatistics(endTime);
                 LiveResultPacket result;
                 // could happen if algorithm failed to init
                 if (Algorithm != null)
@@ -763,17 +848,17 @@ namespace QuantConnect.Lean.Engine.Results
                     var statisticsResults = GenerateStatisticsResults(charts, profitLoss);
                     var runtime = GetAlgorithmRuntimeStatistics(statisticsResults.Summary);
 
-                    StoreStatusFile(runtime, holdings, charts, endState, profitLoss, statistics: statisticsResults);
+                    StoreStatusFile(runtime, holdings, charts, endState, profitLoss, serverStatistics, statisticsResults);
 
                     //Create a packet:
                     result = new LiveResultPacket(_job,
                         new LiveResult(new LiveResultParameters(charts, orders, profitLoss, new Dictionary<string, Holding>(),
-                            Algorithm.Portfolio.CashBook, statisticsResults.Summary, runtime, GetOrderEventsToStore(),
-                            algorithmConfiguration: AlgorithmConfiguration.Create(Algorithm, null), state: endState)));
+                            Algorithm.Portfolio.CashBook, statisticsResults.Summary, runtime, GetOrderEventsToStore(), serverStatistics: serverStatistics,
+                            algorithmConfiguration: CreateAlgorithmConfiguration(), state: endState, totalPerformance: statisticsResults.TotalPerformance)));
                 }
                 else
                 {
-                    StoreStatusFile(new(), new(), new(), endState, new());
+                    StoreStatusFile(new(), new(), new(), endState, new(), serverStatistics);
 
                     result = LiveResultPacket.CreateEmpty(_job);
                     result.Results.State = endState;
@@ -862,7 +947,14 @@ namespace QuantConnect.Lean.Engine.Results
                     // swap out our charts with the sampled data
                     minuteCharts.Remove(PortfolioMarginKey);
                     live.Results.Charts = minuteCharts;
+
+                    var totalPerformance = live.Results.TotalPerformance;
+                    live.Results.TotalPerformance = null; // we don't need to save this in minute data
+
                     SaveResults(CreateKey("minute"), live.Results);
+
+                    // restore total performance
+                    live.Results.TotalPerformance = totalPerformance;
 
                     // 10 minute resolution data, save today
                     var tenminuteSampler = new SeriesSampler(TimeSpan.FromMinutes(10));
@@ -991,6 +1083,14 @@ namespace QuantConnect.Lean.Engine.Results
                 (x.LastUpdateTime != null && x.LastUpdateTime >= start && x.LastUpdateTime <= stop)
             ).ToDictionary(x => x.Id);
 
+            var closedTrades = result.TotalPerformance?.ClosedTrades;
+            if (closedTrades != null && closedTrades.Count > 0)
+            {
+                result.TotalPerformance.ClosedTrades = closedTrades
+                    .Where(x => x.ExitTime >= start && x.ExitTime <= stop)
+                    .ToList();
+            }
+
             //Log.Trace("LiveTradingResultHandler.Truncate: Truncate Outgoing: " + result.Charts["Strategy Equity"].Series["Equity"].Values.Count);
         }
 
@@ -1047,8 +1147,6 @@ namespace QuantConnect.Lean.Engine.Results
 
             if (time > _nextSample || forceProcess)
             {
-                Log.Debug("LiveTradingResultHandler.ProcessSynchronousEvents(): Enter");
-
                 //Set next sample time: 4000 samples per backtest
                 _nextSample = time.Add(ResamplePeriod);
 
@@ -1085,13 +1183,11 @@ namespace QuantConnect.Lean.Engine.Results
                     }
                     catch (Exception err)
                     {
-                        Algorithm.Debug(err.Message);
+                        Algorithm.Error(err.Message);
                         Log.Error(err, "Sending notification: " + message.GetType().FullName);
                     }
                 }
             }
-
-            Log.Debug("LiveTradingResultHandler.ProcessSynchronousEvents(): Exit");
         }
 
         /// <summary>
@@ -1251,6 +1347,53 @@ namespace QuantConnect.Lean.Engine.Results
         public void SetSummaryStatistic(string name, string value)
         {
             SummaryStatistic(name, value);
+        }
+
+        /// <summary>
+        /// Monitors the order events, keeping track of the last time the holdings changed by filtering fills,
+        /// so the update loop can force a store of the full results once the changes settle,
+        /// without waiting for the next scheduled store
+        /// </summary>
+        private class HoldingsChangeMonitor
+        {
+            private readonly TimeSpan _storeDelay = TimeSpan.FromSeconds(Config.GetDouble("holdings-changed-store-delay", 10));
+
+            private long _lastChangedTicks;
+            private long _lastStoredTicks;
+
+            /// <summary>
+            /// Monitors the order events to keep track of the last time the holdings changed
+            /// </summary>
+            public void Monitor(IOrderEventProvider orderEventProvider)
+            {
+                orderEventProvider.NewOrderEvent += OnNewOrderEvent;
+            }
+
+            /// <summary>
+            /// Determines whether the latest holdings changes have not been stored yet and have
+            /// settled for the configured delay, in which case a results store should be forced
+            /// </summary>
+            public bool ShouldForceStore(DateTime utcNow)
+            {
+                var lastChangedTicks = Interlocked.Read(ref _lastChangedTicks);
+                return lastChangedTicks > _lastStoredTicks && utcNow.Ticks >= lastChangedTicks + _storeDelay.Ticks;
+            }
+
+            /// <summary>
+            /// Marks the latest holdings changes as stored
+            /// </summary>
+            public void MarkStored()
+            {
+                _lastStoredTicks = Interlocked.Read(ref _lastChangedTicks);
+            }
+
+            private void OnNewOrderEvent(object sender, OrderEvent orderEvent)
+            {
+                if (orderEvent.Status.IsFill())
+                {
+                    Interlocked.Exchange(ref _lastChangedTicks, orderEvent.UtcTime.Ticks);
+                }
+            }
         }
     }
 }

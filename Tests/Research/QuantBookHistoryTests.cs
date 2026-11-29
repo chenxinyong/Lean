@@ -495,7 +495,7 @@ namespace QuantConnect.Tests.Research
         }
 
         [Test]
-        public void CanoicalFutureCrashesGetOptionHistory()
+        public void CanonicalFutureCrashesGetOptionHistory()
         {
             var qb = new QuantBook();
             var future = Symbol.Create(Futures.Indices.SP500EMini, SecurityType.Future, Market.CME);
@@ -528,8 +528,8 @@ namespace QuantConnect.Tests.Research
 
         [TestCase(true, true, 8640)]
         [TestCase(true, false, 2700)]
-        [TestCase(false, true, 6899)]
-        [TestCase(false, false, 2249)]
+        [TestCase(false, true, 8279)]
+        [TestCase(false, false, 2699)]
         public void FutureHistorySpecifyingFillForwardAndExtendedMarket(bool fillForward, bool extendedMarket, int expectedCount)
         {
             using (Py.GIL())
@@ -694,7 +694,7 @@ def getHistory():
         }
 
         [Test]
-        public void HistoryDataDoesWorksCorrecltyWithoutAddingTheCustomDataInPython()
+        public void HistoryDataDoesWorksCorrectlyWithoutAddingTheCustomDataInPython()
         {
             using (Py.GIL())
             {
@@ -779,7 +779,7 @@ class TestTradeBar(TradeBar):
         }
 
         [Test]
-        public void HistoryDataWorksCorrecltyWithoutAddingTheCustomDataInCSharp()
+        public void HistoryDataWorksCorrectlyWithoutAddingTheCustomDataInCSharp()
         {
             var qb = new QuantBook();
             var symbol = qb.AddEquity("AAPL", Resolution.Daily).Symbol;
@@ -810,6 +810,32 @@ def get_history():
                 var isHistoryEmpty = pyHistory.GetAttr("empty").GetAndDispose<bool?>();
                 Assert.IsFalse(isHistoryEmpty);
                 Assert.IsFalse(pyHistory.HasAttr("data"));
+            }
+        }
+
+        [Test]
+        public void IndicatorHistoryDoesNotReturnPeriodColumn()
+        {
+            using (Py.GIL())
+            {
+                var testModule = PyModule.FromString("testModule",
+                    @"
+from AlgorithmImports import *
+
+def get_indicator_history():
+    qb = QuantBook()
+    qb.set_start_date(2014, 4, 8)
+    symbol = qb.add_equity(""AAPL"", Resolution.DAILY).symbol
+    history = qb.indicator(ValueAtRisk(252, 0.95), symbol, 365, Resolution.DAILY)
+    return history
+");
+                dynamic getHistory = testModule.GetAttr("get_indicator_history");
+                var pyHistory = getHistory() as PyObject;
+                var columns = pyHistory.GetAttr("columns")
+                    .InvokeMethod("tolist")
+                    .AsManagedObject(typeof(List<string>)) as List<string>;
+                Assert.IsFalse(columns.Contains("period"));
+                Assert.AreEqual(1, columns.Count);
             }
         }
 

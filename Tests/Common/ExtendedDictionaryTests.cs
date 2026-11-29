@@ -16,8 +16,13 @@
 using NUnit.Framework;
 using Python.Runtime;
 using QuantConnect.Statistics;
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using QuantConnect.Data;
+using QuantConnect.Data.Market;
+using QuantConnect.Securities;
+using QuantConnect.Securities.Positions;
 
 namespace QuantConnect.Tests.Common
 {
@@ -37,7 +42,7 @@ namespace QuantConnect.Tests.Common
                     {"Expectancy", "0"},
                     {"Net Profit", "1.940%"},
                     {"Sharpe Ratio", "10.771"},
-                    {"Probabilistic Sharpe Ratio", "66.098%"},
+                    {"Probabilistic Sharpe Ratio", "66.000%"},
                     {"Loss Rate", "0%"},
                     {"Win Rate", "0%"},
                     {"Profit-Loss Ratio", "0"},
@@ -119,6 +124,60 @@ def pop(dictionary, key):
         }
 
         [Test]
+        public void NullKeyIsHandledGracefully()
+        {
+            using var _ = Py.GIL();
+
+            var module = PyModule.FromString("NullKeyIsHandledGracefully",
+                    @"
+def contains(dictionary, key):
+    return key in dictionary
+
+def get(dictionary, key):
+    return dictionary.get(key)
+
+def get_default(dictionary, key, default_value):
+    return dictionary.get(key, default_value)
+
+def pop(dictionary, key):
+    return dictionary.pop(key)
+
+def pop_default(dictionary, key, default_value):
+    return dictionary.pop(key, default_value)
+");
+
+            var tradeBarA = new TradeBar { Close = 1 };
+            var tradeBarB = new TradeBar { Close = 2 };
+            var dict = new TestDictionary<string, TradeBar>
+            {
+                ["a"] = tradeBarA,
+                ["b"] = tradeBarB
+            };
+            using var pyDict = dict.ToPython();
+
+            // contains with None key should return False
+            Assert.IsFalse(module.InvokeMethod("contains", pyDict, PyObject.None).As<bool>());
+
+            // get with None key should return None
+            Assert.IsTrue(module.InvokeMethod("get", pyDict, PyObject.None).IsNone());
+
+            // get with None key and default value should return the default value
+            using var pyDefault = tradeBarA.ToPython();
+            Assert.AreEqual(tradeBarA.Close, module.InvokeMethod("get_default", pyDict, PyObject.None, pyDefault).As<TradeBar>().Close);
+
+            // pop with None key and default value should return the default value
+            using var pyPopDefault = tradeBarB.ToPython();
+            Assert.AreEqual(tradeBarB.Close, module.InvokeMethod("pop_default", pyDict, PyObject.None, pyPopDefault).As<TradeBar>().Close);
+
+            // Dictionary should not be modified after pop with None key
+            Assert.AreEqual(2, dict.Count);
+
+            // pop with None key without default should raise KeyNotFoundException
+            var exception = Assert.Throws<ClrBubbledException>(() => module.InvokeMethod("pop", pyDict, PyObject.None));
+            Assert.IsInstanceOf<KeyNotFoundException>(exception.InnerException);
+        }
+
+        [Test]
         public void SymbolKeyCanBeIndexedWithStrings()
         {
             using var _ = Py.GIL();
@@ -172,6 +231,39 @@ def set(dictionary, key, value):
 
             exception = Assert.Throws<ClrBubbledException>(() => module.InvokeMethod("get", pyDict, pyStringNonExistingSymbol));
             Assert.IsInstanceOf<KeyNotFoundException>(exception.InnerException);
+        }
+
+        private static IEnumerable<TestCaseData> NullKeyTestCases()
+        {
+            var time = new DateTime(2025, 1, 1);
+            var securities = new SecurityManager(new TimeKeeper(time, TimeZones.NewYork));
+
+            yield return new TestCaseData(securities).SetArgDisplayNames(nameof(SecurityManager));
+            yield return new TestCaseData(new SecurityPortfolioManager(securities, new SecurityTransactionManager(null, securities), new AlgorithmSettings()))
+                .SetArgDisplayNames(nameof(SecurityPortfolioManager));
+            yield return new TestCaseData(new CashBook()).SetArgDisplayNames(nameof(CashBook));
+            yield return new TestCaseData(new Slice(time, new List<BaseData>(), time)).SetArgDisplayNames(nameof(Slice));
+            yield return new TestCaseData(new DataDictionary<TradeBar>()).SetArgDisplayNames("DataDictionary");
+            yield return new TestCaseData(new TradeBars()).SetArgDisplayNames(nameof(TradeBars));
+            yield return new TestCaseData(new OptionChains()).SetArgDisplayNames(nameof(OptionChains));
+            yield return new TestCaseData(new FuturesChains()).SetArgDisplayNames(nameof(FuturesChains));
+            yield return new TestCaseData(new UniverseManager()).SetArgDisplayNames(nameof(UniverseManager));
+            yield return new TestCaseData(new SecurityPositionGroupModel()).SetArgDisplayNames(nameof(SecurityPositionGroupModel));
+        }
+
+        [TestCaseSource(nameof(NullKeyTestCases))]
+        public void DictionariesHandleNullKeysGracefully(object dictionary)
+        {
+            AssertNullKeyIsHandledGracefully((dynamic)dictionary);
+        }
+
+        private static void AssertNullKeyIsHandledGracefully<TKey, TValue>(ExtendedDictionary<TKey, TValue> dictionary)
+            where TKey : class
+            where TValue : class
+        {
+            Assert.IsFalse(dictionary.ContainsKey(null));
+            Assert.IsFalse(dictionary.TryGetValue(null, out _));
+            Assert.IsNull(dictionary.get(null));
         }
 
         private class TestDictionary<TKey, TValue> : ExtendedDictionary<TKey, TValue>

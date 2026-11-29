@@ -33,7 +33,8 @@ namespace QuantConnect.Data
     {
         private readonly PriorityQueue<ConsolidatorWrapper, ConsolidatorScanPriority> _consolidatorsSortedByScanTime;
         private readonly Dictionary<IDataConsolidator, ConsolidatorWrapper> _consolidators;
-        private List<Tuple<ConsolidatorWrapper, ConsolidatorScanPriority>> _consolidatorsToAdd;
+        private readonly Dictionary<Symbol, HashSet<IDataConsolidator>> _consolidatorsBySymbol;
+        private List<ConsolidatorWrapper> _consolidatorsToAdd;
         private readonly object _threadSafeCollectionLock;
         private readonly ITimeKeeper _timeKeeper;
         private IAlgorithmSubscriptionManager _subscriptionManager;
@@ -47,7 +48,7 @@ namespace QuantConnect.Data
         ///     Returns an IEnumerable of Subscriptions
         /// </summary>
         /// <remarks>Will not return internal subscriptions</remarks>
-        public IEnumerable<SubscriptionDataConfig> Subscriptions => _subscriptionManager.SubscriptionManagerSubscriptions.Where(config => !config.IsInternalFeed);
+        public IEnumerable<SubscriptionDataConfig> Subscriptions => _subscriptionManager.SubscriptionManagerSubscriptions.Where(config => !config.IsInternalFeed).Memoize();
 
         /// <summary>
         ///     The different <see cref="TickType" /> each <see cref="SecurityType" /> supports
@@ -65,6 +66,7 @@ namespace QuantConnect.Data
         public SubscriptionManager(ITimeKeeper timeKeeper)
         {
             _consolidators = new();
+            _consolidatorsBySymbol = new();
             _timeKeeper = timeKeeper;
             _consolidatorsSortedByScanTime = new(1000, ConsolidatorScanPriority.Comparer);
             _threadSafeCollectionLock = new object();
@@ -186,13 +188,26 @@ namespace QuantConnect.Data
                 {
                     subscription.Consolidators.Add(consolidator);
 
+                    if (!_consolidatorsBySymbol.TryGetValue(symbol, out var symbolConsolidators))
+                    {
+                        _consolidatorsBySymbol[symbol] = symbolConsolidators = new();
+                    }
+                    symbolConsolidators.Add(consolidator);
+
+                    if (_consolidators.ContainsKey(consolidator))
+                    {
+                        // already scheduled for scans, e.g. a consolidator shared by several indicators: a second wrapper would
+                        // outlive its removal, since only the last one is tracked and disposed
+                        return;
+                    }
+
                     var wrapper = _consolidators[consolidator] =
-                        new ConsolidatorWrapper(consolidator, subscription.Increment, _timeKeeper, _timeKeeper.GetLocalTimeKeeper(subscription.ExchangeTimeZone));
+                        new ConsolidatorWrapper(symbol, consolidator, subscription.Increment, _timeKeeper, _timeKeeper.GetLocalTimeKeeper(subscription.ExchangeTimeZone));
 
                     lock (_threadSafeCollectionLock)
                     {
                         _consolidatorsToAdd ??= new();
-                        _consolidatorsToAdd.Add(new(wrapper, wrapper.Priority));
+                        _consolidatorsToAdd.Add(wrapper);
                     }
                     return;
                 }
@@ -218,7 +233,9 @@ namespace QuantConnect.Data
         {
             var consolidator = PythonUtil.CreateInstanceOrWrapper<IDataConsolidator>(
                 pyConsolidator,
-                py => new DataConsolidatorPythonWrapper(py)
+                // reuse the wrapper of an earlier registration: a new one would subscribe to the python event, be
+                // discarded by the consolidator collections as a duplicate, and so never be disposed on removal
+                py => FindPythonConsolidator(symbol, py) ?? new DataConsolidatorPythonWrapper(py)
             );
             AddConsolidator(symbol, consolidator);
         }
@@ -238,15 +255,43 @@ namespace QuantConnect.Data
             foreach (var subscription in _subscriptionManager.GetSubscriptionDataConfigs(symbol))
             {
                 subscription.Consolidators.Remove(consolidator);
+            }
 
-                if (_consolidators.Remove(consolidator, out var consolidatorsToScan))
+            // dispose the scan wrapper even if the symbol has no subscriptions left (e.g. removed from the universe),
+            // else 'ScanPastConsolidators' keeps re-enqueuing it forever
+            if (_consolidators.Remove(consolidator, out var wrapper))
+            {
+                wrapper.Dispose();
+
+                if (_consolidatorsBySymbol.TryGetValue(wrapper.Symbol, out var symbolConsolidators)
+                    && symbolConsolidators.Remove(consolidator) && symbolConsolidators.Count == 0)
                 {
-                    consolidatorsToScan.Dispose();
+                    _consolidatorsBySymbol.Remove(wrapper.Symbol);
                 }
             }
 
             // dispose of the consolidator to remove any remaining event handlers
             consolidator.DisposeSafely();
+        }
+
+        /// <summary>
+        /// Removes all the consolidators registered for the symbol
+        /// </summary>
+        /// <param name="symbol">The symbol whose consolidators will be removed</param>
+        /// <returns>The removed consolidators</returns>
+        public IReadOnlyCollection<IDataConsolidator> RemoveConsolidators(Symbol symbol)
+        {
+            if (!_consolidatorsBySymbol.TryGetValue(symbol, out var consolidators))
+            {
+                return Array.Empty<IDataConsolidator>();
+            }
+
+            var removed = consolidators.ToList();
+            foreach (var consolidator in removed)
+            {
+                RemoveConsolidator(symbol, consolidator);
+            }
+            return removed;
         }
 
         /// <summary>
@@ -258,10 +303,39 @@ namespace QuantConnect.Data
         {
             if (!pyConsolidator.TryConvert(out IDataConsolidator consolidator))
             {
-                consolidator = new DataConsolidatorPythonWrapper(pyConsolidator);
+                // reuse the wrapper created when this python consolidator was added instead of building a
+                // throwaway one: a new wrapper would subscribe to the live python object's event just to be
+                // disposed again, and would leave the original wrapper's subscription leaked
+                consolidator = FindPythonConsolidator(symbol, pyConsolidator)
+                    ?? new DataConsolidatorPythonWrapper(pyConsolidator);
             }
 
             RemoveConsolidator(symbol, consolidator);
+        }
+
+        /// <summary>
+        /// Finds the <see cref="DataConsolidatorPythonWrapper"/> previously created for the given python
+        /// consolidator so it can be reused or removed and disposed, rather than a throwaway wrapper that would
+        /// subscribe to the live python object's event and leak that subscription or the original one.
+        /// </summary>
+        internal IDataConsolidator FindPythonConsolidator(Symbol symbol, PyObject pyConsolidator)
+        {
+            var configs = symbol != null
+                ? _subscriptionManager.GetSubscriptionDataConfigs(symbol)
+                : Subscriptions;
+
+            foreach (var subscription in configs)
+            {
+                foreach (var existing in subscription.Consolidators)
+                {
+                    if (existing is DataConsolidatorPythonWrapper && existing.Equals(pyConsolidator))
+                    {
+                        return existing;
+                    }
+                }
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -275,7 +349,13 @@ namespace QuantConnect.Data
             {
                 lock (_threadSafeCollectionLock)
                 {
-                    _consolidatorsToAdd.DoForEach(x => _consolidatorsSortedByScanTime.Enqueue(x.Item1, x.Item2));
+                    foreach (var consolidator in _consolidatorsToAdd)
+                    {
+                        // At this point we already calculate the warm up start time, so we can reset the UtcScanTime property
+                        // To ensure correct scan times
+                        consolidator.AdvanceScanTime();
+                        _consolidatorsSortedByScanTime.Enqueue(consolidator, consolidator.Priority);
+                    }
                     _consolidatorsToAdd = null;
                 }
             }

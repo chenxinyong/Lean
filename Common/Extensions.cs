@@ -13,6 +13,7 @@
  * limitations under the License.
 */
 
+using System.ComponentModel;
 using System;
 using System.Collections;
 using System.Collections.Concurrent;
@@ -70,7 +71,7 @@ namespace QuantConnect
     /// </summary>
     public static class Extensions
     {
-        private static readonly Dictionary<string, bool> _emptyDirectories = new ();
+        private static readonly Dictionary<string, bool> _emptyDirectories = new();
         private static readonly HashSet<string> InvalidSecurityTypes = new HashSet<string>();
         private static readonly Regex DateCheck = new Regex(@"\d{8}", RegexOptions.Compiled);
         private static RecyclableMemoryStreamManager MemoryManager = new RecyclableMemoryStreamManager();
@@ -78,6 +79,18 @@ namespace QuantConnect
 
         private static readonly Dictionary<IntPtr, PythonActivator> PythonActivators
             = new Dictionary<IntPtr, PythonActivator>();
+
+        /// <summary>
+        /// Prefixes the given message with the provided algorithm time, producing the standard
+        /// timestamped format shared by algorithm logs and messages
+        /// </summary>
+        /// <param name="message">The message to prefix</param>
+        /// <param name="algorithmTime">The algorithm time to prefix the message with</param>
+        /// <returns>The message prefixed with the algorithm time</returns>
+        public static string PrefixWithAlgorithmTime(this string message, DateTime algorithmTime)
+        {
+            return $"{algorithmTime.ToStringInvariant(DateFormat.UI)} {message}";
+        }
 
         /// <summary>
         /// Maintains old behavior of NodaTime's (&lt; 2.0) daylight savings mapping.
@@ -174,7 +187,7 @@ namespace QuantConnect
         {
             lock (_emptyDirectories)
             {
-                if(!_emptyDirectories.TryGetValue(directoryPath, out var result))
+                if (!_emptyDirectories.TryGetValue(directoryPath, out var result))
                 {
                     // is empty unless it exists and it has at least 1 file or directory in it
                     result = true;
@@ -285,16 +298,83 @@ namespace QuantConnect
         /// <param name="headers">Add custom headers for the request</param>
         public static bool TryDownloadData(this HttpClient client, string url, out string data, out HttpStatusCode? statusCode, Dictionary<string, string> headers = null)
         {
-            data = null;
+            return client.TryDownloadData(url, out data, out statusCode, headers, null);
+        }
+
+        /// <summary>
+        /// Helper method to download a provided url as a string
+        /// </summary>
+        /// <param name="client">The http client to use</param>
+        /// <param name="url">The url to download data from</param>
+        /// <param name="headers">Add custom headers for the request</param>
+        public static string DownloadData(this HttpClient client, string url, Dictionary<string, string> headers = null)
+        {
+            return client.DownloadData<string>(url, headers, null);
+        }
+
+        /// <summary>
+        /// Helper method to download a provided url as a string
+        /// </summary>
+        /// <param name="url">The url to download data from</param>
+        /// <param name="headers">Add custom headers for the request</param>
+        public static string DownloadData(this string url, Dictionary<string, string> headers = null)
+        {
+            return url.DownloadData<string>(headers, null);
+        }
+
+        /// <summary>
+        /// Download the content of a url to a string and deserialize it to the specified type
+        /// </summary>
+        /// <typeparam name="T">The type to deserialize to</typeparam>
+        /// <param name="client">The http client to use</param>
+        /// <param name="url">The url to download data from</param>
+        /// <param name="headers">Add custom headers for the request</param>
+        /// <param name="settings">Optional JSON serializer settings</param>
+        /// <returns>The deserialized data</returns>
+        public static T DownloadData<T>(this HttpClient client, string url, Dictionary<string, string> headers = null, JsonSerializerSettings settings = null)
+        {
+            client.TryDownloadData<T>(url, out var result, out _, headers, settings);
+            return result;
+        }
+
+        /// <summary>
+        /// Download the content of a url to a string and deserialize it to the specified type
+        /// </summary>
+        /// <typeparam name="T">The type to deserialize to</typeparam>
+        /// <param name="url">The url to download data from</param>
+        /// <param name="headers">Add custom headers for the request</param>
+        /// <param name="settings">Optional JSON serializer settings</param>
+        /// <returns>The deserialized data</returns>
+        public static T DownloadData<T>(this string url, Dictionary<string, string> headers = null, JsonSerializerSettings settings = null)
+        {
+            using var client = new HttpClient();
+            return client.DownloadData<T>(url, headers, settings);
+        }
+
+        /// <summary>
+        /// Tries to download and deserialize directly from stream to T
+        /// </summary>
+        /// <typeparam name="T">The type to deserialize to</typeparam>
+        /// <param name="client">The http client to use</param>
+        /// <param name="url">The url to download data from</param>
+        /// <param name="result">The deserialized data if successful</param>
+        /// <param name="statusCode">The request status code</param>
+        /// <param name="headers">Add custom headers for the request</param>
+        /// <param name="settings">Optional JSON serializer settings</param>
+        /// <returns>True if successful, otherwise false</returns>
+        public static bool TryDownloadData<T>(this HttpClient client, string url, out T result, out HttpStatusCode? statusCode, Dictionary<string, string> headers = null, JsonSerializerSettings settings = null)
+        {
+            result = default;
             statusCode = null;
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             if (headers != null)
             {
                 foreach (var kvp in headers)
                 {
-                    request.Headers.Add(kvp.Key, kvp.Value);
+                    request.Headers.TryAddWithoutValidation(kvp.Key, kvp.Value);
                 }
             }
+
             try
             {
                 using var response = client.SendAsync(request).SynchronouslyAwaitTaskResult();
@@ -306,37 +386,27 @@ namespace QuantConnect
                     return false;
                 }
 
-                data = response.Content.ReadAsStringAsync().SynchronouslyAwaitTaskResult();
+                using var stream = response.Content.ReadAsStreamAsync().SynchronouslyAwaitTaskResult();
+                using var reader = new StreamReader(stream);
+
+                if (typeof(T) == typeof(string))
+                {
+                    // Special case: return the response as a raw string without deserialization
+                    result = (T)(object)reader.ReadToEnd();
+                }
+                else
+                {
+                    using var jsonReader = new JsonTextReader(reader);
+                    var serializer = JsonSerializer.Create(settings);
+                    result = serializer.Deserialize<T>(jsonReader);
+                }
                 return true;
             }
-            catch (WebException ex)
+            catch (HttpRequestException ex)
             {
                 Log.Error(ex, $"DownloadData(): {Messages.Extensions.DownloadDataFailed(url)}");
                 return false;
             }
-        }
-
-        /// <summary>
-        /// Helper method to download a provided url as a string
-        /// </summary>
-        /// <param name="client">The http client to use</param>
-        /// <param name="url">The url to download data from</param>
-        /// <param name="headers">Add custom headers for the request</param>
-        public static string DownloadData(this HttpClient client, string url, Dictionary<string, string> headers = null)
-        {
-            client.TryDownloadData(url, out var data, out _, headers);
-            return data;
-        }
-
-        /// <summary>
-        /// Helper method to download a provided url as a string
-        /// </summary>
-        /// <param name="url">The url to download data from</param>
-        /// <param name="headers">Add custom headers for the request</param>
-        public static string DownloadData(this string url, Dictionary<string, string> headers = null)
-        {
-            using var client = new HttpClient();
-            return client.DownloadData(url, headers);
         }
 
         /// <summary>
@@ -445,6 +515,7 @@ namespace QuantConnect
         /// Extension method to get security price is 0 messages for users
         /// </summary>
         /// <remarks>The value of this method is normalization</remarks>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public static string GetZeroPriceMessage(this Symbol symbol)
         {
             return Messages.Extensions.ZeroPriceForSecurity(symbol);
@@ -841,7 +912,8 @@ namespace QuantConnect
                             && (targetIsDelta ? Math.Abs(x.TargetQuantity) : Math.Abs(x.TargetQuantity - x.ExistingQuantity))
                             >= x.Security.SymbolProperties.LotSize
                 )
-                .Select(x => new {
+                .Select(x => new
+                {
                     x.PortfolioTarget,
                     OrderValue = Math.Abs((targetIsDelta ? x.TargetQuantity : (x.TargetQuantity - x.ExistingQuantity)) * x.Security.Price),
                     IsReducingPosition = x.ExistingQuantity != 0
@@ -867,7 +939,7 @@ namespace QuantConnect
             }
 
             var instance = objectActivator.Invoke(new object[] { type });
-            if(instance == null)
+            if (instance == null)
             {
                 // shouldn't happen but just in case...
                 throw new ArgumentException(Messages.Extensions.FailedToCreateInstanceOfType(type));
@@ -1006,10 +1078,29 @@ namespace QuantConnect
         /// <param name="queue">queue object</param>
         public static void Clear<T>(this ConcurrentQueue<T> queue)
         {
-            T item;
-            while (queue.TryDequeue(out item)) {
+            while (queue.TryDequeue(out _))
+            {
                 // NOP
             }
+        }
+
+        /// <summary>
+        /// Waits for the first item of a blocking collection and returns an enumerable that consumes every item, that first one included.
+        /// Returns null if the collection completes adding without an item.
+        /// </summary>
+        /// <remarks>Checking a consuming enumerable with Any() removes its first item from the collection and drops it, this method keeps it</remarks>
+        /// <typeparam name="T">The type of the items</typeparam>
+        /// <param name="collection">The collection a producer adds to and completes adding when done</param>
+        /// <returns>An enumerable that consumes every item of the collection, or null if the collection completed adding without an item</returns>
+        public static IEnumerable<T> GetConsumingEnumerableOrNull<T>(this BlockingCollection<T> collection)
+        {
+            // blocks until the first item arrives or the producer completes adding without an item
+            if (!collection.TryTake(out var first, Timeout.Infinite))
+            {
+                return null;
+            }
+
+            return collection.GetConsumingEnumerable().Prepend(first);
         }
 
         /// <summary>
@@ -1172,7 +1263,7 @@ namespace QuantConnect
         /// This makes the API similar for traditional and concurrent dictionaries.
         /// </summary>
         /// <typeparam name="K">Key type for dictionary</typeparam>
-        /// <typeparam name="V">Value type for dictonary</typeparam>
+        /// <typeparam name="V">Value type for dictionary</typeparam>
         /// <param name="dictionary">Dictionary object we're operating on</param>
         /// <param name="key">Key we want to add or update.</param>
         /// <param name="value">Value we want to set.</param>
@@ -1185,7 +1276,7 @@ namespace QuantConnect
         /// Extension method to automatically add/update lazy values in concurrent dictionary.
         /// </summary>
         /// <typeparam name="TKey">Key type for dictionary</typeparam>
-        /// <typeparam name="TValue">Value type for dictonary</typeparam>
+        /// <typeparam name="TValue">Value type for dictionary</typeparam>
         /// <param name="dictionary">Dictionary object we're operating on</param>
         /// <param name="key">Key we want to add or update.</param>
         /// <param name="addValueFactory">The function used to generate a value for an absent key</param>
@@ -1294,7 +1385,7 @@ namespace QuantConnect
         public static decimal RoundToSignificantDigits(this decimal d, int digits)
         {
             if (d == 0) return 0;
-            var scale = (decimal)Math.Pow(10, Math.Floor(Math.Log10((double) Math.Abs(d))) + 1);
+            var scale = (decimal)Math.Pow(10, Math.Floor(Math.Log10((double)Math.Abs(d))) + 1);
             return scale * Math.Round(d / scale, digits);
         }
 
@@ -1374,7 +1465,7 @@ namespace QuantConnect
         /// <returns>New instance with just 3 decimal places</returns>
         public static decimal TruncateTo3DecimalPlaces(this decimal value)
         {
-            // we will multiply by 1k bellow, if its bigger it will stack overflow
+            // we will multiply by 1k below, if its bigger it will stack overflow
             if (value >= decimal.MaxValue / 1000
                 || value <= decimal.MinValue / 1000
                 || value == 0)
@@ -1459,9 +1550,9 @@ namespace QuantConnect
                 );
             }
 
-            if (input <= (double) decimal.MinValue) return decimal.MinValue;
-            if (input >= (double) decimal.MaxValue) return decimal.MaxValue;
-            return (decimal) input;
+            if (input <= (double)decimal.MinValue) return decimal.MinValue;
+            if (input >= (double)decimal.MaxValue) return decimal.MaxValue;
+            return (decimal)input;
         }
 
         /// <summary>
@@ -1584,7 +1675,7 @@ namespace QuantConnect
         /// Extension method for faster string to Int32 conversion.
         /// </summary>
         /// <param name="str">String to be converted to positive Int32 value</param>
-        /// <remarks>Method makes some assuptions - always numbers, no "signs" +,- etc.</remarks>
+        /// <remarks>Method makes some assumptions - always numbers, no "signs" +,- etc.</remarks>
         /// <returns>Int32 value of the string</returns>
         public static int ToInt32(this string str)
         {
@@ -1603,7 +1694,7 @@ namespace QuantConnect
         /// Extension method for faster string to Int64 conversion.
         /// </summary>
         /// <param name="str">String to be converted to positive Int64 value</param>
-        /// <remarks>Method makes some assuptions - always numbers, no "signs" +,- etc.</remarks>
+        /// <remarks>Method makes some assumptions - always numbers, no "signs" +,- etc.</remarks>
         /// <returns>Int32 value of the string</returns>
         public static long ToInt64(this string str)
         {
@@ -1674,7 +1765,6 @@ namespace QuantConnect
             var csv = new List<string>(size);
 
             var last = -1;
-            var count = 0;
             var textDataField = false;
 
             for (var i = 0; i < str.Length; i++)
@@ -1688,7 +1778,6 @@ namespace QuantConnect
                 {
                     csv.Add(str.Substring(last + 1, (i - last)).Trim(' ', ','));
                     last = i;
-                    count++;
                 }
             }
 
@@ -1803,7 +1892,8 @@ namespace QuantConnect
         /// </summary>
         /// <param name="str">String we're looking for the extension for.</param>
         /// <returns>Last 4 character string of string.</returns>
-        public static string GetExtension(this string str) {
+        public static string GetExtension(this string str)
+        {
             var ext = str.Substring(Math.Max(0, str.Length - 4));
             var allowedExt = new List<string> { ".zip", ".csv", ".json", ".tsv" };
             if (!allowedExt.Contains(ext))
@@ -1957,8 +2047,8 @@ namespace QuantConnect
             {
                 // Will subtract interval to 'dateTime' in the roundingTimeZone (using the same value type instance) to avoid issues with daylight saving time changes.
                 // GH issue 2368: subtracting interval to 'dateTime' in exchangeHours.TimeZone and converting back to roundingTimeZone
-                // caused the substraction to be neutralized by daylight saving time change, which caused an infinite loop situation in this loop.
-                // The issue also happens if substracting in roundingTimeZone and converting back to exchangeHours.TimeZone.
+                // caused the subtraction to be neutralized by daylight saving time change, which caused an infinite loop situation in this loop.
+                // The issue also happens if subtracting in roundingTimeZone and converting back to exchangeHours.TimeZone.
 
                 dateTimeInRoundingTimeZone -= interval;
                 roundedDateTimeInRoundingTimeZone = dateTimeInRoundingTimeZone.RoundDown(interval);
@@ -2087,7 +2177,7 @@ namespace QuantConnect
         /// Business day here is defined as any day of the week that is not saturday or sunday
         /// </summary>
         /// <param name="date">The date to be examined</param>
-        /// <returns>A bool indicating wether the datetime is a weekday or not</returns>
+        /// <returns>A bool indicating whether the datetime is a weekday or not</returns>
         public static bool IsCommonBusinessDay(this DateTime date)
         {
             return (date.DayOfWeek != DayOfWeek.Saturday && date.DayOfWeek != DayOfWeek.Sunday);
@@ -2129,7 +2219,7 @@ namespace QuantConnect
 
         /// <summary>
         /// Checks the specified type to see if it is a subclass of the <paramref name="possibleSuperType"/>. This method will
-        /// crawl up the inheritance heirarchy to check for equality using generic type definitions (if exists)
+        /// crawl up the inheritance hierarchy to check for equality using generic type definitions (if exists)
         /// </summary>
         /// <param name="type">The type to be checked as a subclass of <paramref name="possibleSuperType"/></param>
         /// <param name="possibleSuperType">The possible superclass of <paramref name="type"/></param>
@@ -2212,19 +2302,19 @@ namespace QuantConnect
         {
             if (requireExactMatch)
             {
-                if (TimeSpan.Zero == timeSpan)  return Resolution.Tick;
+                if (TimeSpan.Zero == timeSpan) return Resolution.Tick;
                 if (Time.OneSecond == timeSpan) return Resolution.Second;
                 if (Time.OneMinute == timeSpan) return Resolution.Minute;
-                if (Time.OneHour   == timeSpan) return Resolution.Hour;
-                if (Time.OneDay    == timeSpan) return Resolution.Daily;
+                if (Time.OneHour == timeSpan) return Resolution.Hour;
+                if (Time.OneDay == timeSpan) return Resolution.Daily;
                 throw new InvalidOperationException(Messages.Extensions.UnableToConvertTimeSpanToResolution(timeSpan));
             }
 
             // for non-perfect matches
             if (Time.OneSecond > timeSpan) return Resolution.Tick;
             if (Time.OneMinute > timeSpan) return Resolution.Second;
-            if (Time.OneHour   > timeSpan) return Resolution.Minute;
-            if (Time.OneDay    > timeSpan) return Resolution.Hour;
+            if (Time.OneHour > timeSpan) return Resolution.Minute;
+            if (Time.OneDay > timeSpan) return Resolution.Hour;
 
             return Resolution.Daily;
         }
@@ -2263,7 +2353,7 @@ namespace QuantConnect
         /// <returns>The converted value</returns>
         public static T ConvertTo<T>(this string value)
         {
-            return (T) value.ConvertTo(typeof (T));
+            return (T)value.ConvertTo(typeof(T));
         }
 
         /// <summary>
@@ -2279,16 +2369,16 @@ namespace QuantConnect
                 return Enum.Parse(type, value, true);
             }
 
-            if (typeof (IConvertible).IsAssignableFrom(type))
+            if (typeof(IConvertible).IsAssignableFrom(type))
             {
                 return Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
             }
 
             // try and find a static parse method
-            var parse = type.GetMethod("Parse", new[] {typeof (string)});
+            var parse = type.GetMethod("Parse", new[] { typeof(string) });
             if (parse != null)
             {
-                var result = parse.Invoke(null, new object[] {value});
+                var result = parse.Invoke(null, new object[] { value });
                 return result;
             }
 
@@ -2323,7 +2413,7 @@ namespace QuantConnect
         /// <exception cref="T:System.InvalidOperationException">The maximum number of waiters has been exceeded. </exception><exception cref="T:System.ObjectDisposedException">The object has already been disposed or the <see cref="T:System.Threading.CancellationTokenSource"/> that created <paramref name="cancellationToken"/> has been disposed.</exception>
         public static bool WaitOne(this WaitHandle waitHandle, TimeSpan timeout, CancellationToken cancellationToken)
         {
-            return waitHandle.WaitOne((int) timeout.TotalMilliseconds, cancellationToken);
+            return waitHandle.WaitOne((int)timeout.TotalMilliseconds, cancellationToken);
         }
 
         /// <summary>
@@ -2375,7 +2465,7 @@ namespace QuantConnect
         }
 
         /// <summary>
-        /// Get the first occurence of a string between two characters from another string
+        /// Get the first occurrence of a string between two characters from another string
         /// </summary>
         /// <param name="value">The original string</param>
         /// <param name="left">Left bound of the substring</param>
@@ -2738,6 +2828,7 @@ namespace QuantConnect
         /// <param name="order">The <see cref="Order"/> being converted</param>
         /// <param name="transactionManager">The transaction manager, <see cref="SecurityTransactionManager"/></param>
         /// <returns></returns>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public static OrderTicket ToOrderTicket(this Order order, SecurityTransactionManager transactionManager)
         {
             var limitPrice = 0m;
@@ -2803,7 +2894,8 @@ namespace QuantConnect
                 order.Time,
                 order.Tag,
                 order.Properties,
-                order.GroupOrderManager);
+                order.GroupOrderManager,
+                contingency: order.Contingency);
 
             submitOrderRequest.SetOrderId(order.Id);
             var orderTicket = new OrderTicket(transactionManager, submitOrderRequest);
@@ -2906,7 +2998,7 @@ namespace QuantConnect
                     {
                         result = (T)pyObject.AsManagedObject(type);
                         // pyObject is a C# object wrapped in PyObject, in this case return true
-                        if(!pyObject.HasAttr("__name__"))
+                        if (!pyObject.HasAttr("__name__"))
                         {
                             return true;
                         }
@@ -2965,6 +3057,20 @@ namespace QuantConnect
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Gets a string representation of the given Python object and its type
+        /// to be used in user-facing messages, e.g. "'Daily' of type 'Resolution'"
+        /// </summary>
+        /// <param name="pyObject">The Python object to represent</param>
+        /// <returns>The string representation of the Python object</returns>
+        public static string ToDisplayString(this PyObject pyObject)
+        {
+            using (Py.GIL())
+            {
+                return $"'{pyObject}' of type '{pyObject.GetPythonType().Name}'";
+            }
         }
 
         /// <summary>
@@ -3117,7 +3223,7 @@ namespace QuantConnect
                 Exception exception = null;
                 if (!PyList.IsListType(pyObject))
                 {
-                    // it's not a pylist try to conver directly
+                    // it's not a pylist try to convert directly
                     Symbol result = null;
                     try
                     {
@@ -3245,7 +3351,7 @@ namespace QuantConnect
         [Obsolete("Deprecated as of 2025-07. Please use `str()`.")]
         public static string GetEnumString(this Enum value, PyObject pyObject)
         {
-            var type = GetType(pyObject);
+            GetType(pyObject);
             return value.ToString();
         }
 
@@ -3343,7 +3449,7 @@ namespace QuantConnect
                 {
                     if (list == null)
                     {
-                        list = new List<T> {enumerator.Current};
+                        list = new List<T> { enumerator.Current };
                     }
                     else if (list.Count < batchSize)
                     {
@@ -3352,7 +3458,7 @@ namespace QuantConnect
                     else
                     {
                         yield return list;
-                        list = new List<T> {enumerator.Current};
+                        list = new List<T> { enumerator.Current };
                     }
                 }
 
@@ -3472,6 +3578,7 @@ namespace QuantConnect
         /// Helper method to determine symbol for a live subscription
         /// </summary>
         /// <remarks>Useful for continuous futures where we subscribe to the underlying</remarks>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public static bool TryGetLiveSubscriptionSymbol(this Symbol symbol, out Symbol mapped)
         {
             mapped = null;
@@ -3512,6 +3619,7 @@ namespace QuantConnect
         /// <summary>
         /// Helper method to determine if a given symbol is of custom data
         /// </summary>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public static bool IsCustomDataType<T>(this Symbol symbol)
         {
             return symbol.SecurityType == SecurityType.Base
@@ -3550,6 +3658,27 @@ namespace QuantConnect
             }
 
             return symbol;
+        }
+
+        /// <summary>
+        /// Helper method to get the mirror option symbol for a given option symbol
+        /// </summary>
+        /// <param name="contractSymbol">The original option contract symbol</param>
+        /// <returns>The mirror option contract symbol</returns>
+        public static Symbol GetMirrorOptionSymbol(this Symbol contractSymbol)
+        {
+            if (!contractSymbol.SecurityType.IsOption() || contractSymbol.IsCanonical())
+            {
+                throw new ArgumentException(Messages.Extensions.NotAValidOptionSymbolForMirror);
+            }
+
+            return Symbol.CreateOption(contractSymbol.Underlying,
+                contractSymbol.ID.Symbol,
+                contractSymbol.ID.Market,
+                contractSymbol.ID.OptionStyle,
+                contractSymbol.ID.OptionRight.Invert(),
+                contractSymbol.ID.StrikePrice,
+                contractSymbol.ID.Date);
         }
 
         /// <summary>
@@ -3600,7 +3729,7 @@ namespace QuantConnect
         /// <returns>Enumeration of lines in file</returns>
         public static IEnumerable<string> ReadLines(this IDataProvider dataProvider, string file)
         {
-            if(dataProvider == null)
+            if (dataProvider == null)
             {
                 throw new ArgumentException(Messages.Extensions.NullDataProvider);
             }
@@ -3784,7 +3913,7 @@ namespace QuantConnect
                 var priceScaleFrontier = data.Time;
                 if (data.Time.Date != data.EndTime.Date && data.EndTime.TimeOfDay > TimeSpan.Zero)
                 {
-                    // if the data point goes from one day to another after midnight we use EndTime, this is due to differences between 'data' and 'exchage' time zone,
+                    // if the data point goes from one day to another after midnight we use EndTime, this is due to differences between 'data' and 'exchange' time zone,
                     // for example: NYMEX future CL 'data' TZ is UTC while 'exchange' TZ is NY, so daily bars go from 8PM 'X day' to 8PM 'X+1 day'. Note that the data
                     // in the daily bar itself is filtered by exchange open, so it has data from 09:30 'X+1 day' to 17:00 'X+1 day' as expected.
                     // A potential solution to avoid the need of this check is to adjust the daily data time zone to match the exchange time zone, following this example above
@@ -3840,9 +3969,7 @@ namespace QuantConnect
             switch (securityType)
             {
                 case SecurityType.Future:
-                    if ((universeSettings.DataMappingMode == DataMappingMode.OpenInterest
-                        || universeSettings.DataMappingMode == DataMappingMode.OpenInterestAnnual)
-                        && (market == Market.HKFE || market == Market.EUREX || market == Market.ICE))
+                    if (!universeSettings.DataMappingMode.IsAvailableForFutureMarket(market))
                     {
                         // circle around default OI for currently no OI available data
                         return DataMappingMode.LastTradingDay;
@@ -3851,6 +3978,15 @@ namespace QuantConnect
                 default:
                     return universeSettings.DataMappingMode;
             }
+        }
+
+        /// <summary>
+        /// Determines whether there is mapping data for the given data mapping mode in the given future market
+        /// </summary>
+        public static bool IsAvailableForFutureMarket(this DataMappingMode dataMappingMode, string market)
+        {
+            return dataMappingMode != DataMappingMode.OpenInterest && dataMappingMode != DataMappingMode.OpenInterestAnnual
+                || market != Market.HKFE && market != Market.EUREX && market != Market.ICE && market != Market.KRX;
         }
 
         /// <summary>
@@ -3934,6 +4070,7 @@ namespace QuantConnect
         /// <summary>
         /// Helper method to process an algorithms security changes, will add and remove securities according to them
         /// </summary>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public static void ProcessSecurityChanges(this IAlgorithm algorithm, SecurityChanges securityChanges)
         {
             foreach (var security in securityChanges.AddedSecurities)
@@ -3967,6 +4104,7 @@ namespace QuantConnect
         /// <summary>
         /// Helper method to set an algorithm runtime exception in a normalized fashion
         /// </summary>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public static void SetRuntimeError(this IAlgorithm algorithm, Exception exception, string context)
         {
             Log.Error(exception, $"Extensions.SetRuntimeError(): {Messages.Extensions.RuntimeError(algorithm, context)}");
@@ -4101,6 +4239,7 @@ namespace QuantConnect
         /// <param name="security">The found or added security instance</param>
         /// <param name="onError">Callback to invoke in case of unsupported security type</param>
         /// <returns>True if the security was found or added</returns>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public static bool GetOrAddUnrequestedSecurity(this IAlgorithm algorithm, Symbol symbol, out Security security,
             Action<IReadOnlyCollection<SecurityType>> onError = null)
         {
@@ -4134,6 +4273,13 @@ namespace QuantConnect
 
                 Log.Trace("GetOrAddUnrequestedSecurity(): Adding unrequested security: " + symbol.Value);
 
+                var tickerIsCurrent = true;
+                if (symbol.SecurityType == SecurityType.Equity || symbol.SecurityType == SecurityType.Option)
+                {
+                    // the ticker can be outdated, such as a deserialized symbol's first ticker, which another security can trade under today
+                    symbol = MapToCurrentTicker(algorithm, symbol, out tickerIsCurrent);
+                }
+
                 if (symbol.SecurityType.IsOption())
                 {
                     // add current option contract to the system
@@ -4146,11 +4292,61 @@ namespace QuantConnect
                 }
                 else
                 {
-                    // for items not directly requested set leverage to 1 and at the min resolution
-                    security = algorithm.AddSecurity(symbol.SecurityType, symbol.Value, resolution, symbol.ID.Market, fillForward, leverage, extendedHours);
+                    // add by symbol, not by ticker: the ticker can be outdated, such as a deserialized symbol's first ticker,
+                    // and resolving it today could land on a different security than the security identifier
+                    security = symbol.SecurityType == SecurityType.Equity
+                        ? AddUnrequestedEquity(algorithm, symbol, tickerIsCurrent, resolution, fillForward, leverage, extendedHours)
+                        : algorithm.AddSecurity(symbol, resolution, fillForward, leverage, extendedHours);
                 }
             }
             return true;
+        }
+
+        /// <summary>
+        /// Maps an equity, or an option's underlying, to the ticker it trades under today on its exchange
+        /// </summary>
+        private static Symbol MapToCurrentTicker(IAlgorithm algorithm, Symbol symbol, out bool tickerIsCurrent)
+        {
+            var equity = symbol.HasUnderlying ? symbol.Underlying : symbol;
+            // the exchange's date now: the algorithm time can be behind it, during warmup or in another time zone
+            var utcNow = algorithm.LiveMode ? DateTime.UtcNow : algorithm.UtcTime;
+            var exchangeTimeZone = MarketHoursDatabase.FromDataFolder().GetExchangeHours(equity.ID.Market, equity, equity.SecurityType).TimeZone;
+            var exchangeDate = utcNow.ConvertFromUtc(exchangeTimeZone).Date;
+
+            var mapFile = Composer.Instance.GetPart<IMapFileProvider>().Get(AuxiliaryDataKey.Create(equity)).ResolveMapFile(equity);
+            // once the map file has ended the ticker isn't known to be this security's today
+            tickerIsCurrent = exchangeDate <= equity.GetDelistingDate(mapFile);
+            var currentTicker = mapFile.GetMappedSymbol(exchangeDate, equity.Value);
+            return !string.IsNullOrEmpty(currentTicker) && currentTicker != equity.Value ? symbol.UpdateMappedSymbol(currentTicker) : symbol;
+        }
+
+        /// <summary>
+        /// Adds an equity by its security identifier, without taking its ticker in the <see cref="SymbolCache"/>
+        /// from the security that owns it today
+        /// </summary>
+        private static Security AddUnrequestedEquity(IAlgorithm algorithm, Symbol symbol, bool tickerIsCurrent, Resolution resolution,
+            bool fillForward, decimal leverage, bool extendedHours)
+        {
+            SymbolCache.TryGetSymbol(symbol.Value, out var previous);
+            if (previous != null && (previous.SecurityType != symbol.SecurityType || previous.ID.Market != symbol.ID.Market))
+            {
+                // like adding the ticker does, a cached symbol of another security type or market, such as custom data, doesn't keep it
+                previous = null;
+            }
+            var security = algorithm.AddSecurity(symbol, resolution, fillForward, leverage, extendedHours);
+
+            if (previous != null && previous.ID != symbol.ID)
+            {
+                // the ticker keeps resolving to the security it resolved to before
+                SymbolCache.TryRemove(symbol);
+                SymbolCache.Set(symbol.Value, previous);
+            }
+            else if (previous == null && !tickerIsCurrent)
+            {
+                // so that adding the ticker later resolves it to the security that trades under it today
+                SymbolCache.TryRemove(symbol);
+            }
+            return security;
         }
 
         /// <summary>
@@ -4161,7 +4357,7 @@ namespace QuantConnect
             switch (right)
             {
                 case OptionRight.Call: return OptionRight.Put;
-                case OptionRight.Put:  return OptionRight.Call;
+                case OptionRight.Put: return OptionRight.Call;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(right), right, null);
             }
@@ -4225,6 +4421,7 @@ namespace QuantConnect
         /// dependency with the FF enumerators requiring that they receive aux data to properly handle delistings.
         /// Otherwise we would have issues with delisted symbols continuing to fill forward after expiry/delisting.
         /// Reference PR #5485 and related issues for more.</remarks>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public static bool ShouldEmitData(this SubscriptionDataConfig config, BaseData data, bool isUniverse = false)
         {
             // For now we are only filtering Auxiliary data; so if its another type just return true or if it's a margin interest rate which we want to emit always
@@ -4379,6 +4576,7 @@ namespace QuantConnect
         /// </summary>
         /// <param name="symbol">Type to check</param>
         /// <returns>True if it needs to be mapped</returns>
+        [EditorBrowsable(EditorBrowsableState.Never)]
         public static bool RequiresMapping(this Symbol symbol)
         {
             switch (symbol.SecurityType)
@@ -4475,6 +4673,19 @@ namespace QuantConnect
             }
 
             return result.Value;
+        }
+
+        /// <summary>
+        /// Returns a new sorted list of (v[i] / v[i-1] - 1) values. The first key is dropped.
+        /// </summary>
+        public static SortedList<DateTime, decimal> PercentChange(this SortedList<DateTime, decimal> values)
+        {
+            var result = new SortedList<DateTime, decimal>();
+            foreach (var (current, previous) in values.Skip(1).Zip(values, (current, previous) => (current, previous)))
+            {
+                result.Add(current.Key, current.Value / previous.Value - 1);
+            }
+            return result;
         }
 
         /// <summary>

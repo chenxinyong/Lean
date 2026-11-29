@@ -19,6 +19,7 @@ using System.Linq;
 using Python.Runtime;
 using System.Collections;
 using System.Collections.Generic;
+using QuantConnect.Data;
 
 namespace QuantConnect.Securities
 {
@@ -26,13 +27,13 @@ namespace QuantConnect.Securities
     /// Base class for contract symbols filtering universes.
     /// Used by OptionFilterUniverse and FutureFilterUniverse
     /// </summary>
-    public abstract class ContractSecurityFilterUniverse<T, TData> : IDerivativeSecurityFilterUniverse<TData>
-        where T: ContractSecurityFilterUniverse<T, TData>
-        where TData: IChainUniverseData
+    public abstract class ContractSecurityFilterUniverse<T, TData> : IDerivativeSecurityFilterUniverse<TData>, IContractFilters<T>
+        where T : ContractSecurityFilterUniverse<T, TData>
+        where TData : ISymbolProvider
     {
         private bool _alreadyAppliedTypeFilters;
 
-        private IEnumerable<TData> _data;
+        private IReadOnlyList<TData> _data;
 
         /// <summary>
         /// Defines listed contract types with Flags attribute
@@ -52,15 +53,25 @@ namespace QuantConnect.Securities
         }
 
         /// <summary>
+        /// The default expiration type filter value
+        /// </summary>
+        protected static readonly ContractExpirationType DefaultExpirationType = ContractExpirationType.Standard | ContractExpirationType.Weekly;
+
+        /// <summary>
         /// Expiration Types allowed through the filter
         /// Standards only by default
         /// </summary>
-        protected ContractExpirationType Type { get; set; } = ContractExpirationType.Standard;
+        protected ContractExpirationType Type { get; set; } = DefaultExpirationType;
 
         /// <summary>
         /// The local exchange current time
         /// </summary>
         public DateTime LocalTime { get; private set; }
+
+        /// <summary>
+        /// The number of contracts in the universe
+        /// </summary>
+        public int Count => _data.Count;
 
         /// <summary>
         /// All data in this filter
@@ -69,7 +80,7 @@ namespace QuantConnect.Securities
         /// <remarks>
         /// Setting it will also set AllSymbols
         /// </remarks>
-        internal IEnumerable<TData> Data
+        internal IReadOnlyList<TData> Data
         {
             get
             {
@@ -107,16 +118,17 @@ namespace QuantConnect.Securities
         /// </summary>
         protected ContractSecurityFilterUniverse()
         {
+            Type = DefaultExpirationType;
         }
 
         /// <summary>
         /// Constructs ContractSecurityFilterUniverse
         /// </summary>
-        protected ContractSecurityFilterUniverse(IEnumerable<TData> allData, DateTime localTime)
+        protected ContractSecurityFilterUniverse(IReadOnlyList<TData> allData, DateTime localTime)
         {
             Data = allData;
             LocalTime = localTime;
-            Type = ContractExpirationType.Standard;
+            Type = DefaultExpirationType;
         }
 
         /// <summary>
@@ -132,6 +144,16 @@ namespace QuantConnect.Securities
         protected abstract TData CreateDataInstance(Symbol symbol);
 
         /// <summary>
+        /// Gets the open interest of the given contract
+        /// </summary>
+        protected abstract decimal GetOpenInterest(TData contract);
+
+        /// <summary>
+        /// Gets the volume of the given contract
+        /// </summary>
+        protected abstract decimal GetVolume(TData contract);
+
+        /// <summary>
         /// Returns universe, filtered by contract type
         /// </summary>
         /// <returns>Universe with filter applied</returns>
@@ -139,7 +161,14 @@ namespace QuantConnect.Securities
         {
             if (_alreadyAppliedTypeFilters)
             {
-                return (T) this;
+                return (T)this;
+            }
+
+            // Every contract passes by default, so skip the pass and only pin the ordering rule for StandardsOnly()
+            if (Type == DefaultExpirationType)
+            {
+                _alreadyAppliedTypeFilters = true;
+                return (T)this;
             }
 
             // memoization map for ApplyTypesFilter()
@@ -147,7 +176,7 @@ namespace QuantConnect.Securities
 
             Func<TData, bool> memoizedIsStandardType = data =>
             {
-                var dt = data.ID.Date;
+                var dt = data.Symbol.ID.Date;
 
                 bool result;
                 if (memoizedMap.TryGetValue(dt, out result))
@@ -174,7 +203,7 @@ namespace QuantConnect.Securities
             }).ToList();
 
             _alreadyAppliedTypeFilters = true;
-            return (T) this;
+            return (T)this;
         }
 
         /// <summary>
@@ -182,11 +211,11 @@ namespace QuantConnect.Securities
         /// </summary>
         /// <param name="allData">All data for contracts in the Universe</param>
         /// <param name="localTime">The local exchange current time</param>
-        public virtual void Refresh(IEnumerable<TData> allData, DateTime localTime)
+        public virtual void Refresh(IReadOnlyList<TData> allData, DateTime localTime)
         {
             Data = allData;
             LocalTime = localTime;
-            Type = ContractExpirationType.Standard;
+            Type = DefaultExpirationType;
             _alreadyAppliedTypeFilters = false;
         }
 
@@ -211,6 +240,7 @@ namespace QuantConnect.Securities
         /// Includes universe of non-standard weeklys contracts (if any) into selection
         /// </summary>
         /// <returns>Universe with filter applied</returns>
+        [Obsolete("IncludeWeeklys is obsolete because weekly contracts are now included by default.")]
         public T IncludeWeeklys()
         {
             if (_alreadyAppliedTypeFilters)
@@ -240,12 +270,40 @@ namespace QuantConnect.Securities
         public virtual T FrontMonth()
         {
             ApplyTypesFilter();
-            var ordered = Data.OrderBy(x => x.ID.Date).ToList();
-            if (ordered.Count == 0) return (T) this;
-            var frontMonth = ordered.TakeWhile(x => ordered[0].ID.Date == x.ID.Date);
+            var ordered = Data.OrderBy(x => x.Symbol.ID.Date).ToList();
+            if (ordered.Count == 0) return (T)this;
+            var frontMonth = ordered.TakeWhile(x => ordered[0].Symbol.ID.Date == x.Symbol.ID.Date);
 
             Data = frontMonth.ToList();
-            return (T) this;
+            return (T)this;
+        }
+
+        /// <summary>
+        /// Returns the contracts of the farthest expiration
+        /// </summary>
+        /// <returns>Universe with filter applied</returns>
+        public virtual T FarthestExpiration()
+        {
+            ApplyTypesFilter();
+            // one pass: a later expiration restarts the selection, the same one extends it
+            var farthestDate = DateTime.MinValue;
+            var farthest = new List<TData>();
+            foreach (var data in Data)
+            {
+                var date = data.Symbol.ID.Date;
+                if (date > farthestDate)
+                {
+                    farthestDate = date;
+                    farthest.Clear();
+                }
+                if (date == farthestDate)
+                {
+                    farthest.Add(data);
+                }
+            }
+
+            Data = farthest;
+            return (T)this;
         }
 
         /// <summary>
@@ -255,12 +313,12 @@ namespace QuantConnect.Securities
         public virtual T BackMonths()
         {
             ApplyTypesFilter();
-            var ordered = Data.OrderBy(x => x.ID.Date).ToList();
-            if (ordered.Count == 0) return (T) this;
-            var backMonths = ordered.SkipWhile(x => ordered[0].ID.Date == x.ID.Date);
+            var ordered = Data.OrderBy(x => x.Symbol.ID.Date).ToList();
+            if (ordered.Count == 0) return (T)this;
+            var backMonths = ordered.SkipWhile(x => ordered[0].Symbol.ID.Date == x.Symbol.ID.Date);
 
             Data = backMonths.ToList();
-            return (T) this;
+            return (T)this;
         }
 
         /// <summary>
@@ -280,6 +338,16 @@ namespace QuantConnect.Securities
         protected virtual DateTime AdjustExpirationReferenceDate(DateTime referenceDate)
         {
             return referenceDate;
+        }
+
+        /// <summary>
+        /// Gets the date the given contract stops trading, used by the expiration filters. Defaults to the contract expiration date
+        /// </summary>
+        /// <param name="contract">The contract</param>
+        /// <returns>The contract's last trading date</returns>
+        protected virtual DateTime GetLastTradingDate(TData contract)
+        {
+            return contract.Symbol.ID.Date.Date;
         }
 
         /// <summary>
@@ -305,7 +373,11 @@ namespace QuantConnect.Securities
             var maxExpiryToDate = referenceDate + maxExpiry;
 
             Data = Data
-                .Where(symbol => symbol.ID.Date.Date >= minExpiryToDate && symbol.ID.Date.Date <= maxExpiryToDate)
+                .Where(contract =>
+                {
+                    var expiry = GetLastTradingDate(contract);
+                    return expiry >= minExpiryToDate && expiry <= maxExpiryToDate;
+                })
                 .ToList();
 
             return (T)this;
@@ -325,8 +397,102 @@ namespace QuantConnect.Securities
         }
 
         /// <summary>
+        /// Applies filter selecting the contracts expiring today
+        /// </summary>
+        /// <returns>Universe with filter applied</returns>
+        public T ZeroDte()
+        {
+            return Expiration(0, 0);
+        }
+
+        /// <summary>
+        /// Applies filter selecting the contracts expiring on any of the given dates. Time of day is ignored
+        /// </summary>
+        /// <param name="expiries">The expiration dates</param>
+        /// <returns>Universe with filter applied</returns>
+        public T Expiration(IEnumerable<DateTime> expiries)
+        {
+            var expiryDates = expiries.Select(expiry => expiry.Date).ToHashSet();
+            Data = Data.Where(data => expiryDates.Contains(data.Symbol.ID.Date.Date)).ToList();
+            return (T)this;
+        }
+
+        /// <summary>
+        /// Applies filter selecting the contracts expiring after the given date, excluding it. Time of day is ignored
+        /// </summary>
+        /// <param name="date">The date the expirations must be after</param>
+        /// <returns>Universe with filter applied</returns>
+        public T ExpiringAfter(DateTime date)
+        {
+            var expiryDate = date.Date;
+            Data = Data.Where(data => data.Symbol.ID.Date.Date > expiryDate).ToList();
+            return (T)this;
+        }
+
+        /// <summary>
+        /// Applies filter selecting the contracts expiring before the given date, excluding it. Time of day is ignored
+        /// </summary>
+        /// <param name="date">The date the expirations must be before</param>
+        /// <returns>Universe with filter applied</returns>
+        public T ExpiringBefore(DateTime date)
+        {
+            var expiryDate = date.Date;
+            Data = Data.Where(data => data.Symbol.ID.Date.Date < expiryDate).ToList();
+            return (T)this;
+        }
+
+        /// <summary>
+        /// Applies filter selecting the contracts with open interest between the given range
+        /// </summary>
+        /// <param name="min">The minimum open interest value</param>
+        /// <param name="max">The maximum open interest value</param>
+        /// <returns>Universe with filter applied</returns>
+        public virtual T OpenInterest(long min, long max)
+        {
+            return InRange(GetOpenInterest, min, max);
+        }
+
+        /// <summary>
+        /// Applies filter selecting the contracts with open interest between the given range. Alias for <see cref="OpenInterest"/>
+        /// </summary>
+        /// <param name="min">The minimum open interest value</param>
+        /// <param name="max">The maximum open interest value</param>
+        /// <returns>Universe with filter applied</returns>
+        public T OI(long min, long max)
+        {
+            return OpenInterest(min, max);
+        }
+
+        /// <summary>
+        /// Applies filter selecting the contracts with volume between the given range
+        /// </summary>
+        /// <param name="min">The minimum volume</param>
+        /// <param name="max">The maximum volume</param>
+        /// <returns>Universe with filter applied</returns>
+        public T Volume(long min, long max)
+        {
+            return InRange(GetVolume, min, max);
+        }
+
+        /// <summary>
+        /// Selects the contracts whose value, given by the selector, is within the given range. The selector runs once per contract
+        /// </summary>
+        /// <param name="selector">Gets the value of a contract</param>
+        /// <param name="min">The minimum value</param>
+        /// <param name="max">The maximum value</param>
+        /// <returns>Universe with filter applied</returns>
+        protected T InRange(Func<TData, decimal> selector, decimal min, decimal max)
+        {
+            return Contracts(data => data.Where(contract =>
+            {
+                var value = selector(contract);
+                return value >= min && value <= max;
+            }));
+        }
+
+        /// <summary>
         /// Explicitly sets the selected contract symbols for this universe.
-        /// This overrides and and all other methods of selecting symbols assuming it is called last.
+        /// This overrides any and all other methods of selecting symbols assuming it is called last.
         /// </summary>
         /// <param name="contracts">The option contract symbol objects to select</param>
         /// <returns>Universe with filter applied</returns>
@@ -344,19 +510,19 @@ namespace QuantConnect.Securities
 
         /// <summary>
         /// Explicitly sets the selected contract symbols for this universe.
-        /// This overrides and and all other methods of selecting symbols assuming it is called last.
+        /// This overrides any and all other methods of selecting symbols assuming it is called last.
         /// </summary>
         /// <param name="contracts">The option contract symbol objects to select</param>
         /// <returns>Universe with filter applied</returns>
         public T Contracts(IEnumerable<Symbol> contracts)
         {
             AllSymbols = contracts.ToList();
-            return (T) this;
+            return (T)this;
         }
 
         /// <summary>
         /// Explicitly sets the selected contract symbols for this universe.
-        /// This overrides and and all other methods of selecting symbols assuming it is called last.
+        /// This overrides any and all other methods of selecting symbols assuming it is called last.
         /// </summary>
         /// <param name="contracts">The option contract symbol objects to select</param>
         /// <returns>Universe with filter applied</returns>
@@ -376,7 +542,7 @@ namespace QuantConnect.Securities
         {
             // force materialization using ToList
             AllSymbols = contractSelector(Data).ToList();
-            return (T) this;
+            return (T)this;
         }
 
         /// <summary>
@@ -400,7 +566,7 @@ namespace QuantConnect.Securities
         [Obsolete("Deprecated as of 2023-12-13. Filters are always non-dynamic as of now, which means they will only bee applied daily.")]
         public T OnlyApplyFilterAtMarketOpen()
         {
-            return (T) this;
+            return (T)this;
         }
 
         /// <summary>

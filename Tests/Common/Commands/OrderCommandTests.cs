@@ -18,6 +18,7 @@ using QuantConnect.Orders;
 using QuantConnect.Commands;
 using QuantConnect.Data.Market;
 using QuantConnect.Tests.Engine.DataFeeds;
+using System.Linq;
 
 namespace QuantConnect.Tests.Common.Commands
 {
@@ -40,7 +41,7 @@ namespace QuantConnect.Tests.Common.Commands
         [TestCase(false, false, true, 1)]
         [TestCase(false, false, false, 1)]
         [TestCase(false, true, true, 1)]
-        public void RunOrderCommand(bool warminUp, bool hasData, bool securityAdded, int quantity)
+        public void RunOrderCommand(bool warmingUp, bool hasData, bool securityAdded, int quantity)
         {
             var command = new OrderCommand
             {
@@ -50,7 +51,7 @@ namespace QuantConnect.Tests.Common.Commands
             };
 
             var algorithm = new AlgorithmStub();
-            if (!warminUp)
+            if (!warmingUp)
             {
                 algorithm.SetFinishedWarmingUp();
             }
@@ -64,7 +65,7 @@ namespace QuantConnect.Tests.Common.Commands
             }
 
             var response = command.Run(algorithm);
-            if (!warminUp && hasData && securityAdded && quantity > 0)
+            if (!warmingUp && hasData && securityAdded && quantity > 0)
             {
                 Assert.IsTrue(response.Success);
             }
@@ -72,6 +73,30 @@ namespace QuantConnect.Tests.Common.Commands
             {
                 Assert.IsFalse(response.Success);
             }
+        }
+
+        [Test]
+        public void OrderCommandUsesDefaultOrderProperties()
+        {
+            var command = new OrderCommand
+            {
+                Symbol = Symbols.AAPL,
+                Quantity = 10,
+                OrderType = OrderType.Market,
+            };
+
+            var algorithm = new AlgorithmStub();
+            algorithm.SetFinishedWarmingUp();
+            var security = algorithm.AddEquity("AAPL");
+            security.SetMarketPrice(new Tick { Value = 100 });
+
+            var response = command.Run(algorithm);
+            Assert.IsTrue(response.Success);
+            var ticket = algorithm.Transactions.GetOrderTickets().FirstOrDefault();
+            Assert.NotNull(ticket);
+            var orderProperties = ticket.SubmitRequest.OrderProperties;
+            Assert.NotNull(orderProperties);
+            Assert.AreEqual(TimeInForce.GoodTilCanceled, orderProperties.TimeInForce);
         }
     }
 }

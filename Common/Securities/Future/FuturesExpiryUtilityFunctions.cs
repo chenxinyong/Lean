@@ -25,10 +25,12 @@ namespace QuantConnect.Securities.Future
     /// </summary>
     public static class FuturesExpiryUtilityFunctions
     {
+        private static readonly MarketHoursDatabase MarketHoursDatabase = MarketHoursDatabase.FromDataFolder();
+
         /// <summary>
         /// Get holiday list from the MHDB given the market and the symbol of the security
         /// </summary>
-        /// <param name="market">The market the exchange resides in, i.e, 'usa', 'fxcm', ect...</param>
+        /// <param name="market">The market the exchange resides in, i.e, 'usa', 'fxcm', etc...</param>
         /// <param name="symbol">The particular symbol being traded</param>s
         internal static HashSet<DateTime> GetExpirationHolidays(string market, string symbol)
         {
@@ -115,7 +117,7 @@ namespace QuantConnect.Securities.Future
             var lastDayOfMonth = new DateTime(time.Year, time.Month, daysInMonth);
             var holidays = holidayList.Select(x => x.Date);
 
-            if(n > daysInMonth)
+            if (n > daysInMonth)
             {
                 throw new ArgumentOutOfRangeException(nameof(n), Invariant(
                     $"Number of days ({n}) is larger than the size of month({daysInMonth})"
@@ -382,6 +384,21 @@ namespace QuantConnect.Securities.Future
             return AddBusinessDaysIfHoliday(thirdFriday, -1, holidays);
         }
 
+        /// <summary>
+        /// Checks if the future contract is expired.
+        /// </summary>
+        public static bool IsFutureContractExpired(Symbol symbol, DateTime currentUtcTime, MarketHoursDatabase marketHoursDatabase = null)
+        {
+            var exchangeHours = (marketHoursDatabase ?? MarketHoursDatabase).GetExchangeHours(symbol.ID.Market, symbol, symbol.SecurityType);
+            var currentTimeInExchangeTz = currentUtcTime.ConvertFromUtc(exchangeHours.TimeZone);
+            if (currentTimeInExchangeTz >= symbol.ID.Date)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
         private static readonly Dictionary<string, int> ExpiriesPriorMonth = new Dictionary<string, int>
         {
             { Futures.Energy.ArgusLLSvsWTIArgusTradeMonth, 1 },
@@ -398,6 +415,9 @@ namespace QuantConnect.Securities.Future
             { Futures.Energy.NaturalGasHenryHubPenultimateFinancial, 1 },
             { Futures.Energy.WTIHoustonArgusVsWTITradeMonth, 1 },
             { Futures.Energy.WTIHoustonCrudeOil, 1 },
+            { Futures.Financials.MicroUltraTenYearUSTreasuryNote, 1 },
+            { Futures.Financials.MicroUltraUSTreasuryBond, 1 },
+            { Futures.Metals.OneOunceGold, 1 },
             { Futures.Softs.Sugar11, 1 },
             { Futures.Softs.Sugar11CME, 1 }
         };

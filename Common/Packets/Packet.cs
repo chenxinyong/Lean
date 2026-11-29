@@ -310,5 +310,15 @@ namespace QuantConnect.Packets
         /// Language model agent message
         /// </summary>
         LanguageModelAgentMessage,
+
+        /// <summary>
+        /// Agent job packet
+        /// </summary>
+        AgentNode,
+
+        /// <summary>
+        /// Kronos job packet
+        /// </summary>
+        KronosNode
     }
 }

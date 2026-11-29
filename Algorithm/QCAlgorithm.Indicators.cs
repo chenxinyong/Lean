@@ -20,10 +20,10 @@ using QuantConnect.Indicators;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Python.Runtime;
 using QuantConnect.Util;
 using static QuantConnect.StringExtensions;
-using QuantConnect.Data.Common;
 using QuantConnect.Python;
 
 namespace QuantConnect.Algorithm
@@ -43,6 +43,18 @@ namespace QuantConnect.Algorithm
             Field.AskHigh,
         };
 
+        private readonly List<Func<IBaseData, decimal>> _barTypeAgnosticFields = new() {
+            Field.Open,
+            Field.High,
+            Field.Low,
+            Field.Close,
+            Field.Average,
+            Field.Median,
+            Field.Typical,
+            Field.Weighted,
+            Field.SevenBar,
+        };
+
         private static readonly HashSet<string> _ignoredProperties = new HashSet<string>
         {
             "Consolidators",
@@ -53,8 +65,13 @@ namespace QuantConnect.Algorithm
             "IsReady",
             "Window",
             "Item",
-            "WarmUpPeriod"
+            "WarmUpPeriod",
+            "Period"
         };
+
+        // indicators fed by each registered consolidator, to detach it from them when its security is removed.
+        // Weakly keyed so entries die with the consolidator, see 'RemoveSecurityConsolidators'
+        private readonly ConditionalWeakTable<IDataConsolidator, HashSet<IndicatorBase>> _indicatorsByConsolidator = new();
 
         /// <summary>
         /// Gets whether or not WarmUpIndicator is allowed to warm up indicators
@@ -144,8 +161,8 @@ namespace QuantConnect.Algorithm
         [DocumentationAttribute(Indicators)]
         public Alpha A(Symbol target, Symbol reference, int alphaPeriod = 1, int betaPeriod = 252, Resolution? resolution = null, decimal? riskFreeRate = null, Func<IBaseData, IBaseDataBar> selector = null)
         {
-            var baseBame = riskFreeRate.HasValue ? $"A({alphaPeriod},{betaPeriod},{riskFreeRate})" : $"A({alphaPeriod},{betaPeriod})";
-            var name = CreateIndicatorName(target, baseBame, resolution);
+            var baseName = riskFreeRate.HasValue ? $"A({alphaPeriod},{betaPeriod},{riskFreeRate})" : $"A({alphaPeriod},{betaPeriod})";
+            var name = CreateIndicatorName(target, baseName, resolution);
 
             // If risk free rate is not specified, use the default risk free rate model
             IRiskFreeInterestRateModel riskFreeRateModel = riskFreeRate.HasValue
@@ -490,6 +507,26 @@ namespace QuantConnect.Algorithm
         }
 
         /// <summary>
+        /// Creates a Covariance indicator for the given target symbol in relation with the reference used.
+        /// The indicator will be automatically updated on the given resolution.
+        /// </summary>
+        /// <param name="target">The target symbol whose Covariance value we want</param>
+        /// <param name="reference">The reference symbol to compare with the target symbol</param>
+        /// <param name="period">The period of the Covariance indicator</param>
+        /// <param name="resolution">The resolution</param>
+        /// <param name="selector">Selects a value from the BaseData to send into the indicator, if null defaults to casting the input value to a TradeBar</param>
+        /// <returns>The Covariance indicator for the given parameters</returns>
+        [DocumentationAttribute(Indicators)]
+        public Covariance COV(Symbol target, Symbol reference, int period, Resolution? resolution = null, Func<IBaseData, IBaseDataBar> selector = null)
+        {
+            var name = CreateIndicatorName(QuantConnect.Symbol.None, $"COV({period})", resolution);
+            var covariance = new Covariance(name, target, reference, period);
+            InitializeIndicator(covariance, resolution, selector, target, reference);
+
+            return covariance;
+        }
+
+        /// <summary>
         /// Creates a new CommodityChannelIndex indicator. The indicator will be automatically
         /// updated on the given resolution.
         /// </summary>
@@ -623,6 +660,27 @@ namespace QuantConnect.Algorithm
             var connorsRelativeStrengthIndex = new ConnorsRelativeStrengthIndex(name, rsiPeriod, rsiPeriodStreak, lookBackPeriod);
             InitializeIndicator(connorsRelativeStrengthIndex, resolution, selector, symbol);
             return connorsRelativeStrengthIndex;
+        }
+
+        /// <summary>
+        /// Creates a new Cross-Sectional Information Coefficient (CSIC) indicator: each period, the Spearman correlation across
+        /// the assets between their signal values at the end of the previous period and their returns over this period.
+        /// The indicator will be automatically updated on the given resolution.
+        /// </summary>
+        /// <param name="symbols">The assets to correlate across. A period needs at least three. The indicator's Add and Remove methods change them</param>
+        /// <param name="signalFactory">Creates the signal of each asset. The indicator updates them, so they must not be updated elsewhere</param>
+        /// <param name="resolution">The resolution</param>
+        /// <param name="selector">Selects a value from the BaseData to send into the indicator and its signals, if null defaults to the BaseData itself</param>
+        /// <returns>The CrossSectionalInformationCoefficient indicator for the given parameters</returns>
+        [DocumentationAttribute(Indicators)]
+        public CrossSectionalInformationCoefficient CSIC(IEnumerable<Symbol> symbols, Func<Symbol, IIndicator> signalFactory, Resolution? resolution = null, Func<IBaseData, IBaseData> selector = null)
+        {
+            var symbolsArray = symbols.ToArray();
+            var name = CreateIndicatorName(QuantConnect.Symbol.None, "CSIC", resolution ?? GetSubscription(symbolsArray.First()).Resolution);
+            var informationCoefficient = new CrossSectionalInformationCoefficient(name, symbolsArray, signalFactory);
+            InitializeIndicator(informationCoefficient, resolution, selector, symbolsArray);
+
+            return informationCoefficient;
         }
 
         ///<summary>
@@ -819,7 +877,7 @@ namespace QuantConnect.Algorithm
         /// </summary>
         /// <param name="symbol">The symbol whose EMV we want</param>
         /// <param name="period">The period of the EMV</param>
-        /// <param name="scale">The length of the outputed value</param>
+        /// <param name="scale">The length of the outputted value</param>
         /// <param name="resolution">The resolution</param>
         /// <param name="selector">Selects a value from the BaseData to send into the indicator, if null defaults to casting the input value to a TradeBar</param>
         /// <returns>The EaseOfMovementValue indicator for the given parameters</returns>
@@ -1044,7 +1102,7 @@ namespace QuantConnect.Algorithm
         public HilbertTransform HT(Symbol symbol, int length, decimal inPhaseMultiplicationFactor, decimal quadratureMultiplicationFactor, Resolution? resolution = null, Func<IBaseData, decimal> selector = null)
         {
             var name = CreateIndicatorName(symbol, $"HT({length}, {inPhaseMultiplicationFactor}, {quadratureMultiplicationFactor})", resolution);
-            var hilbertTransform = new HilbertTransform(length, inPhaseMultiplicationFactor, quadratureMultiplicationFactor);
+            var hilbertTransform = new HilbertTransform(name, length, inPhaseMultiplicationFactor, quadratureMultiplicationFactor);
             InitializeIndicator(hilbertTransform, resolution, selector, symbol);
 
             return hilbertTransform;
@@ -1340,6 +1398,27 @@ namespace QuantConnect.Algorithm
             var name = CreateIndicatorName(symbol, $"LSMA({period})", resolution);
             var leastSquaresMovingAverage = new LeastSquaresMovingAverage(name, period);
             InitializeIndicator(leastSquaresMovingAverage, resolution, selector, symbol);
+
+            return leastSquaresMovingAverage;
+        }
+
+        /// <summary>
+        /// Creates a Least Squares Moving Average indicator for the given target symbol in relation with
+        /// the reference used, that is, the regression line of the target prices on the reference prices.
+        /// The indicator will be automatically updated on the given resolution.
+        /// </summary>
+        /// <param name="target">The target symbol whose LSMA we want</param>
+        /// <param name="reference">The reference symbol to regress the target symbol on</param>
+        /// <param name="period">The period of the LSMA indicator</param>
+        /// <param name="resolution">The resolution</param>
+        /// <param name="selector">Selects a value from the BaseData to send into the indicator, if null defaults to casting the input value to a TradeBar</param>
+        /// <returns>The LeastSquaresMovingAverageWithReference indicator for the given parameters</returns>
+        [DocumentationAttribute(Indicators)]
+        public LeastSquaresMovingAverageWithReference LSMA(Symbol target, Symbol reference, int period, Resolution? resolution = null, Func<IBaseData, IBaseDataBar> selector = null)
+        {
+            var name = CreateIndicatorName(QuantConnect.Symbol.None, $"LSMA({period})", resolution);
+            var leastSquaresMovingAverage = new LeastSquaresMovingAverageWithReference(name, target, reference, period);
+            InitializeIndicator(leastSquaresMovingAverage, resolution, selector, target, reference);
 
             return leastSquaresMovingAverage;
         }
@@ -2082,8 +2161,8 @@ namespace QuantConnect.Algorithm
         [DocumentationAttribute(Indicators)]
         public SharpeRatio SR(Symbol symbol, int sharpePeriod, decimal? riskFreeRate = null, Resolution? resolution = null, Func<IBaseData, decimal> selector = null)
         {
-            var baseBame = riskFreeRate.HasValue ? $"SR({sharpePeriod},{riskFreeRate})" : $"SR({sharpePeriod})";
-            var name = CreateIndicatorName(symbol, baseBame, resolution);
+            var baseName = riskFreeRate.HasValue ? $"SR({sharpePeriod},{riskFreeRate})" : $"SR({sharpePeriod})";
+            var name = CreateIndicatorName(symbol, baseName, resolution);
             IRiskFreeInterestRateModel riskFreeRateModel = riskFreeRate.HasValue
                 ? new ConstantRiskFreeRateInterestRateModel(riskFreeRate.Value)
                 // Make it a function so it's lazily evaluated: SetRiskFreeInterestRateModel can be called after this method
@@ -2223,7 +2302,11 @@ namespace QuantConnect.Algorithm
         }
 
         /// <summary>
-        /// Creates a new StandardDeviation indicator. This will return the population standard deviation of samples over the specified period.
+        /// Creates a new StandardDeviation indicator. This will return the population standard
+        /// deviation of samples over the specified period. By default, it consumes the security's
+        /// price, so the result is the dispersion of price levels, not the asset's volatility.
+        /// To compute volatility, chain this indicator onto a <see cref="LOGR"/> or
+        /// <see cref="ROC"/> indicator using <see cref="IndicatorExtensions.Of"/>.
         /// </summary>
         /// <param name="symbol">The symbol whose STD we want</param>
         /// <param name="period">The period over which to compute the STD</param>
@@ -2468,6 +2551,27 @@ namespace QuantConnect.Algorithm
             InitializeIndicator(trueStrengthIndex, resolution, selector, symbol);
 
             return trueStrengthIndex;
+        }
+
+        /// <summary>
+        /// Creates a new Time-Series Information Coefficient (TSIC) indicator: the Spearman correlation, over a window of periods,
+        /// between the signal's value at the end of each period and the asset's return over the next period.
+        /// The indicator will be automatically updated on the given resolution.
+        /// </summary>
+        /// <param name="symbol">The asset whose returns the signal times</param>
+        /// <param name="signal">The signal whose information coefficient to measure. The indicator updates it, so it must not be updated elsewhere</param>
+        /// <param name="period">The number of signal values and next returns to correlate</param>
+        /// <param name="resolution">The resolution</param>
+        /// <param name="selector">Selects a value from the BaseData to send into the indicator and its signal, if null defaults to the BaseData itself</param>
+        /// <returns>The TimeSeriesInformationCoefficient indicator for the given parameters</returns>
+        [DocumentationAttribute(Indicators)]
+        public TimeSeriesInformationCoefficient TSIC(Symbol symbol, IIndicator signal, int period, Resolution? resolution = null, Func<IBaseData, IBaseData> selector = null)
+        {
+            var name = CreateIndicatorName(symbol, $"TSIC({signal.Name},{period})", resolution);
+            var informationCoefficient = new TimeSeriesInformationCoefficient(name, signal, period);
+            InitializeIndicator(informationCoefficient, resolution, selector, symbol);
+
+            return informationCoefficient;
         }
 
         /// <summary>
@@ -2788,6 +2892,28 @@ namespace QuantConnect.Algorithm
         }
 
         /// <summary>
+        /// Creates a new WaveTrend Oscillator (WTO) indicator for the symbol.
+        /// The indicator will be automatically updated on the given resolution.
+        /// </summary>
+        /// <param name="symbol">The symbol whose WaveTrend Oscillator we want</param>
+        /// <param name="channelPeriod">The smoothing period for the typical-price EMA and the deviation EMA</param>
+        /// <param name="averagePeriod">The EMA period applied to the channel index to produce the WT1 line</param>
+        /// <param name="signalPeriod">The SMA period applied to WT1 to produce the WT2 signal line</param>
+        /// <param name="resolution">The resolution</param>
+        /// <param name="selector">Selects a value from the BaseData to send into the indicator, if null defaults to casting the input value to a TradeBar</param>
+        /// <returns>The WaveTrendOscillator indicator for the requested symbol</returns>
+        [DocumentationAttribute(Indicators)]
+        public WaveTrendOscillator WTO(Symbol symbol, int channelPeriod, int averagePeriod, int signalPeriod,
+            Resolution? resolution = null, Func<IBaseData, IBaseDataBar> selector = null)
+        {
+            var name = CreateIndicatorName(symbol, $"WTO({channelPeriod},{averagePeriod},{signalPeriod})", resolution);
+            var waveTrendOscillator = new WaveTrendOscillator(name, channelPeriod, averagePeriod, signalPeriod);
+            InitializeIndicator(waveTrendOscillator, resolution, selector, symbol);
+
+            return waveTrendOscillator;
+        }
+
+        /// <summary>
         /// Creates a new Arms Index indicator
         /// </summary>
         /// <param name="symbols">The symbols whose Arms Index we want</param>
@@ -3035,7 +3161,7 @@ namespace QuantConnect.Algorithm
         }
 
         /// <summary>
-        /// Creates a new name for an indicator created with the convenience functions (SMA, EMA, ect...)
+        /// Creates a new name for an indicator created with the convenience functions (SMA, EMA, etc...)
         /// </summary>
         /// <param name="symbol">The symbol this indicator is registered to</param>
         /// <param name="type">The indicator type, for example, 'SMA(5)'</param>
@@ -3048,7 +3174,7 @@ namespace QuantConnect.Algorithm
         }
 
         /// <summary>
-        /// Creates a new name for an indicator created with the convenience functions (SMA, EMA, ect...)
+        /// Creates a new name for an indicator created with the convenience functions (SMA, EMA, etc...)
         /// </summary>
         /// <param name="symbol">The symbol this indicator is registered to</param>
         /// <param name="type">The indicator type, for example, 'SMA(5)'</param>
@@ -3114,31 +3240,45 @@ namespace QuantConnect.Algorithm
         /// <returns>The SubscriptionDataConfig for the specified symbol</returns>
         private SubscriptionDataConfig GetSubscription(Symbol symbol, TickType? tickType = null)
         {
-            SubscriptionDataConfig subscription;
-            try
+            if (!TryGetSubscription(symbol, tickType, out var subscription))
             {
-                // deterministic ordering is required here
-                var subscriptions = SubscriptionManager.SubscriptionDataConfigService
-                    .GetSubscriptionDataConfigs(symbol)
-                    // make sure common lean data types are at the bottom
-                    .OrderByDescending(x => LeanData.IsCommonLeanDataType(x.Type))
-                    .ThenBy(x => x.TickType)
-                    .ToList();
+                // The symbol was not manually subscribed to. Mirror the behavior of order submission
+                // (see GetSecurityForOrder): add the security automatically so users can register
+                // indicators and consolidators without a prior AddSecurity()/AddEquity() call.
+                if (CanAutoAddSecurity(symbol))
+                {
+                    AddSecurity(symbol);
+                    TryGetSubscription(symbol, tickType, out subscription);
+                }
 
-                // find our subscription
-                subscription = subscriptions.FirstOrDefault(x => tickType == null || tickType == x.TickType);
                 if (subscription == null)
                 {
-                    // if we can't locate the exact subscription by tick type just grab the first one we find
-                    subscription = subscriptions.First();
+                    // this will happen if we did not find the subscription, let's give the user a decent error message
+                    throw new Exception($"Please register to receive data for symbol \'{symbol}\' using the AddSecurity() function.");
                 }
             }
-            catch (InvalidOperationException)
-            {
-                // this will happen if we did not find the subscription, let's give the user a decent error message
-                throw new Exception($"Please register to receive data for symbol \'{symbol}\' using the AddSecurity() function.");
-            }
             return subscription;
+        }
+
+        /// <summary>
+        /// Gets the subscription for the given symbol and optional tick type
+        /// </summary>
+        /// <returns>True if a subscription was found for the symbol; false otherwise</returns>
+        private bool TryGetSubscription(Symbol symbol, TickType? tickType, out SubscriptionDataConfig subscription)
+        {
+            // deterministic ordering is required here
+            var subscriptions = SubscriptionManager.SubscriptionDataConfigService
+                .GetSubscriptionDataConfigs(symbol)
+                // make sure common lean data types are at the bottom
+                .OrderByDescending(x => LeanData.IsCommonLeanDataType(x.Type))
+                .ThenBy(x => x.TickType)
+                .ToList();
+
+            // find our subscription
+            subscription = subscriptions.FirstOrDefault(x => tickType == null || tickType == x.TickType)
+                // if we can't locate the exact subscription by tick type just grab the first one we find
+                ?? subscriptions.FirstOrDefault();
+            return subscription != null;
         }
 
         /// <summary>
@@ -3308,10 +3448,44 @@ namespace QuantConnect.Algorithm
         {
             foreach (var consolidator in indicator.Consolidators)
             {
+                // detach it from the other indicators sharing it, so they don't remove it again once disposed
+                if (_indicatorsByConsolidator.TryGetValue(consolidator, out var indicators))
+                {
+                    foreach (var other in indicators)
+                    {
+                        if (!ReferenceEquals(other, indicator))
+                        {
+                            other.Consolidators.Remove(consolidator);
+                        }
+                    }
+                    _indicatorsByConsolidator.Remove(consolidator);
+                }
+
                 SubscriptionManager.RemoveConsolidator(null, consolidator);
             }
 
             indicator.Consolidators.Clear();
+        }
+
+        /// <summary>
+        /// Removes the consolidators of the given symbol and detaches them from the indicators they feed.
+        /// Multi symbol indicators, e.g. <see cref="B(Symbol, Symbol, int, Resolution?, Func{IBaseData, IBaseDataBar})"/>,
+        /// only lose the consolidator of the removed symbol and keep the others.
+        /// </summary>
+        /// <param name="symbol">The symbol whose consolidators will be removed</param>
+        private void RemoveSecurityConsolidators(Symbol symbol)
+        {
+            foreach (var consolidator in SubscriptionManager.RemoveConsolidators(symbol))
+            {
+                if (_indicatorsByConsolidator.TryGetValue(consolidator, out var indicators))
+                {
+                    foreach (var indicator in indicators)
+                    {
+                        indicator.Consolidators.Remove(consolidator);
+                    }
+                    _indicatorsByConsolidator.Remove(consolidator);
+                }
+            }
         }
 
         /// <summary>
@@ -3510,6 +3684,18 @@ namespace QuantConnect.Algorithm
             return Enumerable.Empty<Slice>();
         }
 
+        private Tuple<Type, TickType> GetDefaultSubscriptionDataType(Symbol symbol)
+        {
+            return SubscriptionManager.LookupSubscriptionConfigDataTypes(
+                symbol.SecurityType,
+                Resolution.Daily,
+                // order by tick type so that behavior is consistent with 'GetSubscription()'
+                symbol.IsCanonical())
+                // make sure common lean data types are at the bottom
+                .OrderByDescending(tuple => LeanData.IsCommonLeanDataType(tuple.Item1))
+                .ThenBy(tuple => tuple.Item2).First();
+        }
+
         private bool AssertIndicatorHasWarmupPeriod(IIndicator indicator)
         {
             if (indicator is not IIndicatorWarmUpPeriodProvider)
@@ -3546,15 +3732,7 @@ namespace QuantConnect.Algorithm
                     var providedType = typeof(T);
                     if (providedType.IsAbstract)
                     {
-                        var dataType = SubscriptionManager.LookupSubscriptionConfigDataTypes(
-                            symbol.SecurityType,
-                            Resolution.Daily,
-                            // order by tick type so that behavior is consistent with 'GetSubscription()'
-                            symbol.IsCanonical())
-                            // make sure common lean data types are at the bottom
-                            .OrderByDescending(tuple => LeanData.IsCommonLeanDataType(tuple.Item1))
-                            .ThenBy(tuple => tuple.Item2).First();
-
+                        var dataType = GetDefaultSubscriptionDataType(symbol);
                         consolidator = CreateConsolidator(period, dataType.Item1, dataType.Item2);
                     }
                     else
@@ -4067,8 +4245,9 @@ namespace QuantConnect.Algorithm
         /// <returns>pandas.DataFrame containing the historical data of <paramref name="indicator"/></returns>
         public IndicatorHistory IndicatorHistory(IndicatorBase<IndicatorDataPoint> indicator, IEnumerable<Slice> history, Func<IBaseData, decimal> selector = null)
         {
-            selector ??= (x => x.Value);
-            return IndicatorHistory(indicator, history, (bar) => indicator.Update(new IndicatorDataPoint(bar.Symbol, bar.EndTime, selector(bar))), GetDataTypeFromSelector(selector));
+            selector ??= Field.Close;
+            var barTypeAgnosticSelector = _barTypeAgnosticFields.Any(x => ReferenceEquals(selector, x));
+            return IndicatorHistory(indicator, history, (bar) => indicator.Update(new IndicatorDataPoint(bar.Symbol, bar.EndTime, selector(bar))), barTypeAgnosticSelector, GetDataTypeFromSelector(selector));
         }
 
         /// <summary>
@@ -4081,8 +4260,9 @@ namespace QuantConnect.Algorithm
         public IndicatorHistory IndicatorHistory<T>(IndicatorBase<T> indicator, IEnumerable<Slice> history, Func<IBaseData, T> selector = null)
             where T : IBaseData
         {
+            var barTypeAgnosticSelector = selector == null;
             selector ??= GetDefaultSelector<T>();
-            return IndicatorHistory(indicator, history, (bar) => indicator.Update(selector(bar)));
+            return IndicatorHistory(indicator, history, (bar) => indicator.Update(selector(bar)), barTypeAgnosticSelector);
         }
 
         /// <summary>
@@ -4218,6 +4398,21 @@ namespace QuantConnect.Algorithm
                     {
                         if (resolution.Value == Resolution.Daily)
                         {
+                            if (subscription.ExtendedMarketHours && !Settings.DailyConsolidationUseExtendedMarketHours)
+                            {
+                                // Show this warning only once
+                                if (!_hasShownDailyConsolidationWarning)
+                                {
+                                    Debug($"Warning: The subscription for {symbol} has ExtendedMarketHours=true, " +
+                                        $"but Settings.DailyConsolidationUseExtendedMarketHours=false. " +
+                                        $"Daily consolidations will exclude extended market hours. " +
+                                        $"Enable algorithm.Settings.DailyConsolidationUseExtendedMarketHours to include them."
+                                    );
+
+                                    _hasShownDailyConsolidationWarning = true;
+                                }
+                            }
+
                             consolidator = new MarketHourAwareConsolidator(Settings.DailyPreciseEndTime, resolution.Value, subscription.Type, subscription.TickType,
                                 Settings.DailyConsolidationUseExtendedMarketHours && subscription.ExtendedMarketHours);
                         }
@@ -4379,6 +4574,11 @@ namespace QuantConnect.Algorithm
 
             // register the consolidator for automatic updates via SubscriptionManager
             SubscriptionManager.AddConsolidator(symbol, consolidator, tickType);
+
+            if (indicatorBase != null)
+            {
+                _indicatorsByConsolidator.GetOrCreateValue(consolidator).Add(indicatorBase);
+            }
         }
 
         private DateTime GetIndicatorAdjustedHistoryStart(IndicatorBase indicator, IEnumerable<Symbol> symbols, DateTime start, DateTime end, Resolution? resolution = null)
@@ -4414,7 +4614,7 @@ namespace QuantConnect.Algorithm
             return dataNormalizationMode;
         }
 
-        private IndicatorHistory IndicatorHistory<T>(IndicatorBase<T> indicator, IEnumerable<Slice> history, Action<IBaseData> updateIndicator, Type dataType = null)
+        private IndicatorHistory IndicatorHistory<T>(IndicatorBase<T> indicator, IEnumerable<Slice> history, Action<IBaseData> updateIndicator, bool barTypeAgnosticSelector, Type dataType = null)
             where T : IBaseData
         {
             // Reset the indicator
@@ -4436,22 +4636,26 @@ namespace QuantConnect.Algorithm
 
             var nonIndicatorValues = new Dictionary<string, List<(DateTime, object)>>();
             var indicatorsDataPointsByTime = new List<IndicatorDataPoints>();
-            var lastConsumedTime = DateTime.MinValue;
-            IndicatorDataPoint lastPoint = null;
-            void consumeLastPoint(IndicatorDataPoint newInputPoint)
+            IndicatorDataPoints lastIndicatorDataPoints = null;
+            IndicatorUpdatedHandler callback = (object _, IndicatorDataPoint newInputPoint) =>
             {
-                if (newInputPoint == null || lastConsumedTime == newInputPoint.EndTime)
+                if (!indicator.IsReady)
                 {
                     return;
                 }
-                lastConsumedTime = newInputPoint.EndTime;
 
-                var IndicatorDataPoints = new IndicatorDataPoints { Time = newInputPoint.Time, EndTime = newInputPoint.EndTime };
-                indicatorsDataPointsByTime.Add(IndicatorDataPoints);
+                // indicators which consume data from multiple symbols trigger the Updated event for each symbol at the same time,
+                // the earlier ones carrying a stale value, so we replace the values of the same time to keep the final one
+                var replaceLast = lastIndicatorDataPoints?.EndTime == newInputPoint.EndTime;
+                if (!replaceLast)
+                {
+                    lastIndicatorDataPoints = new IndicatorDataPoints { Time = newInputPoint.Time, EndTime = newInputPoint.EndTime };
+                    indicatorsDataPointsByTime.Add(lastIndicatorDataPoints);
+                }
                 for (var i = 0; i < indicatorsDataPointPerProperty.Count; i++)
                 {
                     var newPoint = indicatorsDataPointPerProperty[i].UpdateValue();
-                    IndicatorDataPoints.SetProperty(indicatorsDataPointPerProperty[i].Name, newPoint);
+                    lastIndicatorDataPoints.SetProperty(indicatorsDataPointPerProperty[i].Name, newPoint);
                 }
 
                 foreach (var property in nonIndicatorProperties)
@@ -4465,25 +4669,15 @@ namespace QuantConnect.Algorithm
                         nonIndicatorValues[propertyName] = propertyHistory;
                     }
 
-                    propertyHistory.Add((newInputPoint.EndTime, propertyValue));
+                    if (replaceLast)
+                    {
+                        propertyHistory[^1] = (newInputPoint.EndTime, propertyValue);
+                    }
+                    else
+                    {
+                        propertyHistory.Add((newInputPoint.EndTime, propertyValue));
+                    }
                 }
-            }
-
-            IndicatorUpdatedHandler callback = (object _, IndicatorDataPoint newInputPoint) =>
-            {
-                if (!indicator.IsReady)
-                {
-                    return;
-                }
-
-                if (lastPoint == null || lastPoint.Time != newInputPoint.Time)
-                {
-                    // if null, it's the first point, we transitions from not ready to ready
-                    // else when the time changes we fetch the indicators values, some indicators which consume data from multiple symbols might trigger the Updated event
-                    // even if their value has not changed yet
-                    consumeLastPoint(newInputPoint);
-                }
-                lastPoint = newInputPoint;
             };
 
             // register the callback, update the indicator and unregister finally
@@ -4491,7 +4685,43 @@ namespace QuantConnect.Algorithm
 
             if (typeof(T) == typeof(IndicatorDataPoint) || typeof(T).IsAbstract)
             {
-                history.PushThrough(bar => updateIndicator(bar), dataType);
+                if (dataType != null)
+                {
+                    history.PushThrough(bar => updateIndicator(bar), dataType);
+                }
+                else
+                {
+                    // a slice's default value can be a quote bar where the indicator consolidates trades, or the other way around
+                    var tickTypeBySymbol = new Dictionary<Symbol, TickType?>();
+                    Slice currentSlice = null;
+                    Action<BaseData> pushData = data =>
+                    {
+                        if (data is not (TradeBar or QuoteBar))
+                        {
+                            updateIndicator(data);
+                            return;
+                        }
+
+                        var symbol = data.Symbol;
+                        if (!tickTypeBySymbol.TryGetValue(symbol, out var tickType))
+                        {
+                            tickType = GetIndicatorTickType(indicator, symbol, barTypeAgnosticSelector);
+                            tickTypeBySymbol[symbol] = tickType;
+                        }
+                        BaseData bar = tickType switch
+                        {
+                            TickType.Trade when data is not TradeBar && currentSlice.Bars.TryGetValue(symbol, out var tradeBar) => tradeBar,
+                            TickType.Quote when data is not QuoteBar && currentSlice.QuoteBars.TryGetValue(symbol, out var quoteBar) => quoteBar,
+                            _ => data
+                        };
+                        updateIndicator(bar);
+                    };
+                    foreach (var slice in history)
+                    {
+                        currentSlice = slice;
+                        slice.PushThrough(pushData);
+                    }
+                }
             }
             else
             {
@@ -4504,14 +4734,38 @@ namespace QuantConnect.Algorithm
                     }
                 }
             }
-            // flush the last point, this will be useful for indicator consuming time from multiple symbols
-            consumeLastPoint(lastPoint);
             indicator.Updated -= callback;
 
             return new IndicatorHistory(indicatorsDataPointsByTime, indicatorsDataPointPerProperty,
                 new Lazy<PyObject>(
                     () => PandasConverter.GetIndicatorDataFrame(indicatorsDataPointPerProperty.Select(x => new KeyValuePair<string, List<IndicatorDataPoint>>(x.Name, x.Values)), nonIndicatorValues),
                     isThreadSafe: false));
+        }
+
+        /// <summary>
+        /// Gets the tick type of the data the indicator consolidates for the symbol, or null to keep the slice's default value
+        /// </summary>
+        private TickType? GetIndicatorTickType(IndicatorBase indicator, Symbol symbol, bool barTypeAgnosticSelector)
+        {
+            // live updates pass the data of the subscription the indicator is registered on to its selector, whatever it is
+            var registeredSubscription = SubscriptionManager.SubscriptionDataConfigService.GetSubscriptionDataConfigs(symbol)
+                .FirstOrDefault(config => config.Consolidators.Overlaps(indicator.Consolidators));
+            if (registeredSubscription != null)
+            {
+                return registeredSubscription.TickType;
+            }
+            // a custom selector on an unregistered indicator may require either bar type
+            if (!barTypeAgnosticSelector)
+            {
+                return null;
+            }
+            if (indicator is OptionIndicatorBase && symbol.SecurityType.IsOption())
+            {
+                return TickType.Quote;
+            }
+            return TryGetSubscription(symbol, null, out var subscription)
+                ? subscription.TickType
+                : GetDefaultSubscriptionDataType(symbol).Item2;
         }
 
         private Type GetDataTypeFromSelector(Func<IBaseData, decimal> selector)

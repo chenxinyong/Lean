@@ -23,6 +23,7 @@ using QuantConnect.Data.UniverseSelection;
 using QuantConnect.Interfaces;
 using QuantConnect.Logging;
 using QuantConnect.Securities.CurrencyConversion;
+using QuantConnect.Util;
 
 namespace QuantConnect.Securities
 {
@@ -52,7 +53,7 @@ namespace QuantConnect.Securities
         /// If this cash represents the account currency, then an empty enumerable is returned.
         /// </summary>
         public IEnumerable<Symbol> SecuritySymbols => CurrencyConversion.ConversionRateSecurities.Any()
-            ? CurrencyConversion.ConversionRateSecurities.Select(x => x.Symbol)
+            ? CurrencyConversion.ConversionRateSecurities.Select(x => x.Symbol).Memoize()
             // we do this only because Newtonsoft.Json complains about empty enumerables
             : new List<Symbol>(0);
 
@@ -81,7 +82,7 @@ namespace QuantConnect.Securities
                 {
                     if (lastConversionRate != 0m)
                     {
-                        // If a user adds cash with an initial conversion rate and then this is overriden to a SecurityCurrencyConversion,
+                        // If a user adds cash with an initial conversion rate and then this is overridden to a SecurityCurrencyConversion,
                         // we want to keep the previous rate until the new one is updated.
                         _currencyConversion.ConversionRate = lastConversionRate;
                     }
@@ -262,10 +263,27 @@ namespace QuantConnect.Securities
             var cfdEntries = GetAvailableSymbolPropertiesDatabaseEntries(SecurityType.Cfd, marketMap, markets);
             var cryptoEntries = GetAvailableSymbolPropertiesDatabaseEntries(SecurityType.Crypto, marketMap, markets);
 
+            if (marketMap.TryGetValue(SecurityType.CryptoFuture, out var cryptoFutureMarket) && cryptoFutureMarket == Market.DYDX)
+            {
+                // Put additional logic for dYdX crypto futures as they don't have Crypto (Spot) market
+                // Also need to add them first to give the priority
+                // TODO: remove once dydx SPOT market will be implemented
+                cryptoEntries = GetAvailableSymbolPropertiesDatabaseEntries(SecurityType.CryptoFuture, marketMap, markets).Concat(cryptoEntries);
+            }
+
             var potentialEntries = forexEntries
                 .Concat(cfdEntries)
                 .Concat(cryptoEntries)
                 .ToList();
+
+            // Special case for crypto markets without direct pairs (They won't be found by the above)
+            // This allows us to add cash for "StableCoins" that are 1-1 with our account currency without needing a conversion security.
+            // Check out the StableCoinsWithoutPairs static var for those that are missing their 1-1 conversion pairs
+            if (marketMap.TryGetValue(SecurityType.Crypto, out var market) && Currencies.IsStableCoinWithoutPair(accountCurrency, Symbol, market))
+            {
+                CurrencyConversion = ConstantCurrencyConversion.Identity(accountCurrency, Symbol);
+                return null;
+            }
 
             if (!potentialEntries.Any(x =>
                     Symbol == x.Key.Symbol.Substring(0, x.Key.Symbol.Length - x.Value.QuoteCurrency.Length) ||
@@ -274,18 +292,6 @@ namespace QuantConnect.Securities
                 // currency not found in any tradeable pair
                 Log.Error(Messages.Cash.NoTradablePairFoundForCurrencyConversion(Symbol, accountCurrency, marketMap.Where(kvp => ProvidesConversionRate(kvp.Key))));
                 CurrencyConversion = ConstantCurrencyConversion.Null(accountCurrency, Symbol);
-                return null;
-            }
-
-            // Special case for crypto markets without direct pairs (They wont be found by the above)
-            // This allows us to add cash for "StableCoins" that are 1-1 with our account currency without needing a conversion security.
-            // Check out the StableCoinsWithoutPairs static var for those that are missing their 1-1 conversion pairs
-            if (marketMap.TryGetValue(SecurityType.Crypto, out var market)
-                &&
-                (Currencies.IsStableCoinWithoutPair(Symbol + accountCurrency, market)
-                || Currencies.IsStableCoinWithoutPair(accountCurrency + Symbol, market)))
-            {
-                CurrencyConversion = ConstantCurrencyConversion.Identity(accountCurrency, Symbol);
                 return null;
             }
 

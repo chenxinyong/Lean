@@ -159,6 +159,11 @@ public class BybitBrokerageModel : DefaultBrokerageModel
     /// <returns>True if the brokerage could process the order, false otherwise</returns>
     public override bool CanSubmitOrder(Security security, Order order, out BrokerageMessageEvent message)
     {
+            if (!this.ValidateContingentOrdersNotSupported(order, out message))
+            {
+                return false;
+            }
+
         if (security.Type != SecurityType.Crypto && security.Type != SecurityType.CryptoFuture && security.Type != SecurityType.Base)
         {
             message = new BrokerageMessageEvent(BrokerageMessageType.Warning, "NotSupported",
@@ -167,7 +172,6 @@ public class BybitBrokerageModel : DefaultBrokerageModel
             return false;
         }
 
-        message = null;
         bool quantityIsValid;
 
         switch (order)
@@ -205,7 +209,7 @@ public class BybitBrokerageModel : DefaultBrokerageModel
     protected virtual bool IsOrderSizeLargeEnough(Security security, decimal orderQuantity)
     {
         return !security.SymbolProperties.MinimumOrderSize.HasValue ||
-               orderQuantity > security.SymbolProperties.MinimumOrderSize;
+               orderQuantity >= security.SymbolProperties.MinimumOrderSize;
     }
 
     private static IReadOnlyDictionary<SecurityType, string> GetDefaultMarkets(string marketName)

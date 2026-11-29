@@ -37,6 +37,11 @@ namespace QuantConnect.Data
         private TimeSpan? _barSpan;
 
         /// <summary>
+        /// The symbol the consolidator was registered for
+        /// </summary>
+        public Symbol Symbol { get; }
+
+        /// <summary>
         /// True if this consolidator has been removed
         /// </summary>
         public bool Disposed { get; private set; }
@@ -49,14 +54,16 @@ namespace QuantConnect.Data
         /// <summary>
         /// Get enqueue time
         /// </summary>
-        public ConsolidatorScanPriority Priority => new (UtcScanTime, _id);
+        public ConsolidatorScanPriority Priority => new(UtcScanTime, _id);
 
         /// <summary>
         /// Creates a new instance
         /// </summary>
-        public ConsolidatorWrapper(IDataConsolidator consolidator, TimeSpan configIncrement, ITimeKeeper timeKeeper, LocalTimeKeeper localTimeKeeper)
+        public ConsolidatorWrapper(Symbol symbol, IDataConsolidator consolidator, TimeSpan configIncrement, ITimeKeeper timeKeeper, LocalTimeKeeper localTimeKeeper)
         {
             _id = Interlocked.Increment(ref _counter);
+
+            Symbol = symbol;
 
             _timeKeeper = timeKeeper;
             _consolidator = consolidator;
@@ -65,7 +72,6 @@ namespace QuantConnect.Data
             _minimumIncrement = configIncrement < Time.OneSecond ? Time.OneSecond : configIncrement;
 
             _consolidator.DataConsolidated += AdvanceScanTime;
-            AdvanceScanTime();
         }
 
         /// <summary>
@@ -89,7 +95,7 @@ namespace QuantConnect.Data
         /// <summary>
         /// Helper method to set the next scan time
         /// </summary>
-        private void AdvanceScanTime(object _ = null, IBaseData consolidated = null)
+        public void AdvanceScanTime(object _ = null, IBaseData consolidated = null)
         {
             if (consolidated == null && UtcScanTime > _timeKeeper.UtcTime)
             {
@@ -125,10 +131,10 @@ namespace QuantConnect.Data
                 }
                 else
                 {
-                    var pontetialEndTime = _consolidator.WorkingData.EndTime.ConvertToUtc(_localTimeKeeper.TimeZone);
-                    if (pontetialEndTime > _timeKeeper.UtcTime)
+                    var potentialEndTime = _consolidator.WorkingData.EndTime.ConvertToUtc(_localTimeKeeper.TimeZone);
+                    if (potentialEndTime > _timeKeeper.UtcTime)
                     {
-                        UtcScanTime = pontetialEndTime;
+                        UtcScanTime = potentialEndTime;
                     }
                     else
                     {

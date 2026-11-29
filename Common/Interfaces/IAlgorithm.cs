@@ -33,7 +33,7 @@ using QuantConnect.Data.UniverseSelection;
 using QuantConnect.Algorithm.Framework.Alphas;
 using QuantConnect.Algorithm.Framework.Alphas.Analysis;
 using QuantConnect.Commands;
-using Common.Util;
+using QuantConnect.Util;
 
 namespace QuantConnect.Interfaces
 {
@@ -65,7 +65,7 @@ namespace QuantConnect.Interfaces
         }
 
         /// <summary>
-        /// Data subscription manager controls the information and subscriptions the algorithms recieves.
+        /// Data subscription manager controls the information and subscriptions the algorithms receives.
         /// Subscription configurations can be added through the Subscription Manager.
         /// </summary>
         SubscriptionManager SubscriptionManager
@@ -83,7 +83,7 @@ namespace QuantConnect.Interfaces
         }
 
         /// <summary>
-        /// Security object collection class stores an array of objects representing representing each security/asset
+        /// Security object collection class stores an array of objects representing each security/asset
         /// we have a subscription for.
         /// </summary>
         /// <remarks>It is an IDictionary implementation and can be indexed by symbol</remarks>
@@ -113,7 +113,7 @@ namespace QuantConnect.Interfaces
         /// <summary>
         /// Security transaction manager class controls the store and processing of orders.
         /// </summary>
-        /// <remarks>The orders and their associated events are accessible here. When a new OrderEvent is recieved the algorithm portfolio is updated.</remarks>
+        /// <remarks>The orders and their associated events are accessible here. When a new OrderEvent is received the algorithm portfolio is updated.</remarks>
         SecurityTransactionManager Transactions
         {
             get;
@@ -407,6 +407,12 @@ namespace QuantConnect.Interfaces
         ObjectStore ObjectStore { get; }
 
         /// <summary>
+        /// Gets a read-only view of the deployment details shared by the brokerage, data queue handler or any other component,
+        /// for example account information. Usually empty when not running in live mode
+        /// </summary>
+        ReadOnlyExtendedDictionary<string, string> DeploymentDetails { get; }
+
+        /// <summary>
         /// Returns the current Slice object
         /// </summary>
         Slice CurrentSlice { get; }
@@ -473,6 +479,12 @@ namespace QuantConnect.Interfaces
         /// </summary>
         /// <param name="parameters">Dictionary containing the parameter names to values</param>
         void SetParameters(Dictionary<string, string> parameters);
+
+        /// <summary>
+        /// Sets the deployment details read-only view
+        /// </summary>
+        /// <param name="deploymentDetails">The deployment details</param>
+        void SetDeploymentDetails(ReadOnlyExtendedDictionary<string, string> deploymentDetails);
 
         /// <summary>
         /// Determines if the Symbol is shortable at the brokerage
@@ -710,7 +722,7 @@ namespace QuantConnect.Interfaces
         /// <param name="extendedMarketHours">ExtendedMarketHours send in data from 4am - 8pm, not used for FOREX</param>
         /// <param name="dataMappingMode">The contract mapping mode to use for the security</param>
         /// <param name="dataNormalizationMode">The price scaling mode to use for the security</param>
-        Security AddSecurity(SecurityType securityType, string symbol, Resolution? resolution, string market, bool fillForward, decimal leverage, bool extendedMarketHours,
+        Security AddSecurity(SecurityType securityType, string symbol, Resolution? resolution, string market, bool? fillForward, decimal leverage, bool? extendedMarketHours,
             DataMappingMode? dataMappingMode = null, DataNormalizationMode? dataNormalizationMode = null);
 
         /// <summary>
@@ -726,7 +738,7 @@ namespace QuantConnect.Interfaces
         /// <param name="contractDepthOffset">The continuous contract desired offset from the current front month.
         /// For example, 0 (default) will use the front month, 1 will use the back month contract</param>
         /// <returns>The new Security that was added to the algorithm</returns>
-        Security AddSecurity(Symbol symbol, Resolution? resolution = null, bool fillForward = true, decimal leverage = Security.NullLeverage, bool extendedMarketHours = false,
+        Security AddSecurity(Symbol symbol, Resolution? resolution = null, bool? fillForward = null, decimal leverage = Security.NullLeverage, bool? extendedMarketHours = null,
             DataMappingMode? dataMappingMode = null, DataNormalizationMode? dataNormalizationMode = null, int contractDepthOffset = 0);
 
         /// <summary>
@@ -952,5 +964,10 @@ namespace QuantConnect.Interfaces
         /// <param name="command">The callback command instance</param>
         /// <returns>The command result</returns>
         CommandResultPacket RunCommand(CallbackCommand command);
+
+        /// <summary>
+        /// Gets the default order properties
+        /// </summary>
+        IOrderProperties DefaultOrderProperties { get; }
     }
 }

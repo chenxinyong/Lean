@@ -14,6 +14,7 @@
 */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 
@@ -412,7 +413,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingButterflyCallStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             var higherStrike = 350m;
@@ -512,7 +512,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingButterflyPutStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             var higherStrike = 350m;
@@ -612,7 +611,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingCallCalendarSpreadStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var strike = 350m;
             var nearExpiration = new DateTime(2023, 08, 18);
             var farExpiration = new DateTime(2023, 09, 18);
@@ -699,7 +697,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingPutCalendarSpreadStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var strike = 350m;
             var nearExpiration = new DateTime(2023, 08, 18);
             var farExpiration = new DateTime(2023, 09, 18);
@@ -786,7 +783,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingIronButterflyStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             var strike1 = 300m;
@@ -889,7 +885,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingIronCondorStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             var strike1 = 300m;
@@ -996,7 +991,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingBoxSpreadStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             var strike1 = 300m;
@@ -1083,7 +1077,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingJellyRollStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var strike = 350m;
             var nearExpiration = new DateTime(2023, 08, 18);
             var farExpiration = new DateTime(2023, 09, 18);
@@ -1189,7 +1182,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingBearCallLadderStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             var strike1 = 300m;
@@ -1246,7 +1238,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingBearPutLadderStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             var strike1 = 350m;
@@ -1303,7 +1294,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingBullCallLadderStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             var strike1 = 300m;
@@ -1360,7 +1350,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingBullPutLadderStrategy()
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             var strike1 = 350m;
@@ -1418,7 +1407,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingCallBackspreadStrategy(decimal strike1, decimal strike2)
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             // Unordered and repeated strikes
@@ -1460,7 +1448,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingPutBackspreadStrategy(decimal strike1, decimal strike2)
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             // Unordered and repeated strikes
@@ -1502,7 +1489,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingShortCallBackspreadStrategy(decimal strike1, decimal strike2)
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             // Unordered and repeated strikes
@@ -1544,7 +1530,6 @@ namespace QuantConnect.Tests.Common.Securities.Options
         public void FailsBuildingShortPutBackspreadStrategy(decimal strike1, decimal strike2)
         {
             var canonicalOptionSymbol = Symbols.SPY_Option_Chain;
-            var underlying = Symbols.SPY;
             var expiration = new DateTime(2023, 08, 18);
 
             // Unordered and repeated strikes
@@ -1579,6 +1564,53 @@ namespace QuantConnect.Tests.Common.Securities.Options
             Assert.AreEqual(OptionRight.Put, lowStrikeLeg.Right);
             Assert.AreEqual(expiration, lowStrikeLeg.Expiration);
             Assert.AreEqual(-2, lowStrikeLeg.Quantity);
+        }
+
+        private static IEnumerable<TestCaseData> GetSymbolsTestCases
+        {
+            get
+            {
+                // Equity option
+                var spyCanonicalOptionSymbol = Symbols.SPY_Option_Chain;
+                var spyContract = Symbol.CreateOption(Symbols.SPY, spyCanonicalOptionSymbol.ID.Market, 
+                    spyCanonicalOptionSymbol.ID.OptionStyle, OptionRight.Call, 300m, new DateTime(2023, 08, 18));
+                yield return new TestCaseData(spyCanonicalOptionSymbol, spyContract);
+
+                // Index options
+                var spxCanonicalOptionSymbol = Symbol.CreateCanonicalOption(Symbols.SPX);
+                var spxContract = Symbol.CreateOption(Symbols.SPX, spxCanonicalOptionSymbol.ID.Market, 
+                    spxCanonicalOptionSymbol.ID.OptionStyle, OptionRight.Put, 4000m, new DateTime(2023, 08, 18));
+                yield return new TestCaseData(spxCanonicalOptionSymbol, spxContract);
+
+                // Index weekly option
+                var spxwCanonicalOptionSymbol = Symbol.CreateCanonicalOption(Symbols.SPX, targetOption: "SPXW");
+                var spxwContract = Symbol.CreateOption(Symbols.SPX, "SPXW", spxwCanonicalOptionSymbol.ID.Market,
+                    spxwCanonicalOptionSymbol.ID.OptionStyle, OptionRight.Call, 4000m, new DateTime(2023, 08, 18));
+                yield return new TestCaseData(spxwCanonicalOptionSymbol, spxwContract);
+
+                // Future option
+                var esFutureContractSymbol = Symbol.CreateFuture("ES", Market.CME, new DateTime(2023, 09, 15));
+                var esCanonicalOptionSymbol = Symbol.CreateCanonicalOption(esFutureContractSymbol);
+                var esOptionContract = Symbol.CreateOption(esFutureContractSymbol, esFutureContractSymbol.ID.Market,
+                    OptionStyle.American, OptionRight.Put, 4000m, new DateTime(2023, 08, 18));
+                yield return new TestCaseData(esCanonicalOptionSymbol, esOptionContract);
+            }
+        }
+
+        [TestCaseSource(nameof(GetSymbolsTestCases))]
+        public void SetsOptionLegsSymbols(Symbol canonicalSymbol, Symbol contractSymbol)
+        {
+            var strategy = new OptionStrategy("Test Strategy", canonicalSymbol, new List<OptionStrategy.OptionLegData>
+            {
+                new OptionStrategy.OptionLegData
+                {
+                    Right = contractSymbol.ID.OptionRight,
+                    Strike = contractSymbol.ID.StrikePrice,
+                    Expiration = contractSymbol.ID.Date
+                }
+            });
+            var leg = strategy.OptionLegs.Single();
+            Assert.AreEqual(contractSymbol, leg.Symbol);
         }
     }
 }

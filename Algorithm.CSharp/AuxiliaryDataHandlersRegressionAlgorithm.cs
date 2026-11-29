@@ -43,7 +43,7 @@ namespace QuantConnect.Algorithm.CSharp
             // will get delisted
             AddEquity("AAA.1");
 
-            // get's remapped
+            // gets remapped
             AddEquity("SPWR");
 
             // has a split & dividends
@@ -119,7 +119,7 @@ namespace QuantConnect.Algorithm.CSharp
         /// <summary>
         /// Data Points count of all timeslices of algorithm
         /// </summary>
-        public long DataPoints => 126222;
+        public long DataPoints => 15347;
 
         /// <summary>
         /// Data Points count of the algorithm history

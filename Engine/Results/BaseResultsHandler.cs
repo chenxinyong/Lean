@@ -14,12 +14,6 @@
  *
 */
 
-using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
 using QuantConnect.Data.Market;
@@ -34,6 +28,12 @@ using QuantConnect.Packets;
 using QuantConnect.Securities.Positions;
 using QuantConnect.Statistics;
 using QuantConnect.Util;
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
 
 namespace QuantConnect.Lean.Engine.Results
 {
@@ -58,6 +58,11 @@ namespace QuantConnect.Lean.Engine.Results
         private string _hostName;
 
         private Bar _currentAlgorithmEquity;
+
+        private List<ISeriesPoint> _temporaryPerformanceValues;
+        private List<ISeriesPoint> _temporaryBenchmarkValues;
+        private DateTime _temporaryChartsLastSampleTime;
+        private object _temporaryChartsLock = new();
 
         /// <summary>
         /// String message saying: Strategy Equity
@@ -115,6 +120,11 @@ namespace QuantConnect.Lean.Engine.Results
         protected int LastDeltaOrderPosition { get; set; }
 
         /// <summary>
+        /// The last position consumed from the <see cref="TradeBuilder.ClosedTrades"/> by <see cref="GetDeltaTrades"/>
+        /// </summary>
+        protected string LastTradeId { get; set; }
+
+        /// <summary>
         /// The last position consumed from the <see cref="ITransactionHandler.OrderEvents"/> while determining delta order events
         /// </summary>
         protected int LastDeltaOrderEventsPosition { get; set; }
@@ -122,7 +132,7 @@ namespace QuantConnect.Lean.Engine.Results
         /// <summary>
         /// Serializer settings to use
         /// </summary>
-        protected JsonSerializerSettings SerializerSettings { get; set; } = new ()
+        protected JsonSerializerSettings SerializerSettings { get; set; } = new()
         {
             ContractResolver = new DefaultContractResolver
             {
@@ -238,6 +248,16 @@ namespace QuantConnect.Lean.Engine.Results
         protected Dictionary<string, string> State { get; set; }
 
         /// <summary>
+        /// Deployment details shared with the user and the algorithm, see <see cref="AddDeploymentDetail"/>
+        /// </summary>
+        private readonly Dictionary<string, string> _deploymentDetails = new();
+
+        /// <summary>
+        /// Read only view of the deployment details, see <see cref="AddDeploymentDetail"/>. Shared with the algorithm
+        /// </summary>
+        public ReadOnlyExtendedDictionary<string, string> DeploymentDetails { get; }
+
+        /// <summary>
         /// The handler responsible for communicating messages to listeners
         /// </summary>
         protected IMessagingHandler MessagingHandler { get; set; }
@@ -296,6 +316,17 @@ namespace QuantConnect.Lean.Engine.Results
         protected IMapFileProvider MapFileProvider { get; set; }
 
         /// <summary>
+        /// The tool tracking the engine's performance counters, used by the in-run
+        /// algorithm speed analysis. May be null when the host doesn't track performance.
+        /// </summary>
+        protected PerformanceTrackingTool PerformanceTrackingTool { get; set; }
+
+        /// <summary>
+        /// The data monitor tracking the data requests. May be null when the host doesn't monitor data requests.
+        /// </summary>
+        protected IDataMonitor DataMonitor { get; set; }
+
+        /// <summary>
         /// Creates a new instance
         /// </summary>
         protected BaseResultsHandler()
@@ -309,6 +340,8 @@ namespace QuantConnect.Lean.Engine.Results
 
             Messages = new ConcurrentQueue<Packet>();
             RuntimeStatistics = new Dictionary<string, string>();
+            // same instance, so any entries added later are visible through the view
+            DeploymentDetails = new ReadOnlyExtendedDictionary<string, string>(_deploymentDetails, copy: false);
             StartTime = DateTime.UtcNow;
             CompileId = "";
             AlgorithmId = "";
@@ -447,6 +480,30 @@ namespace QuantConnect.Lean.Engine.Results
         }
 
         /// <summary>
+        /// Gets the trades generated starting from the provided <see cref="TradeBuilder.ClosedTrades"/> position,
+        /// which is determined by the <see cref="LastTradeId"/> and the <see cref="Trade.Id"/>
+        /// </summary>
+        /// <returns>The delta trades</returns>
+        protected virtual List<Trade> GetDeltaTrades(List<Trade> trades, string lastTradeId, Func<int, bool> shouldStop)
+        {
+            var lastTradeIndex = trades.FindIndex(x => x.Id == lastTradeId);
+            List<Trade> deltaTrades = null;
+            foreach (var trade in trades.Skip(lastTradeIndex + 1))
+            {
+                LastTradeId = trade.Id;
+                deltaTrades ??= new List<Trade>();
+                var packetTrade = new PacketTrade(trade, trade.OrderIds.Select(Algorithm.Transactions.GetOrderById).Where(order => order != null).ToList());
+                deltaTrades.Add(packetTrade);
+                if (shouldStop(deltaTrades.Count))
+                {
+                    break;
+                }
+            }
+
+            return deltaTrades;
+        }
+
+        /// <summary>
         /// Initialize the result handler with this result packet.
         /// </summary>
         /// <param name="parameters">DTO parameters class to initialize a result handler</param>
@@ -463,10 +520,12 @@ namespace QuantConnect.Lean.Engine.Results
             _updateRunner.Start();
             State["Hostname"] = _hostName;
             MapFileProvider = parameters.MapFileProvider;
+            PerformanceTrackingTool = parameters.PerformanceTrackingTool;
+            DataMonitor = parameters.DataMonitor;
 
             SerializerSettings = new()
             {
-                Converters = new [] { new OrderEventJsonConverter(AlgorithmId) },
+                Converters = new[] { new OrderEventJsonConverter(AlgorithmId) },
                 ContractResolver = new DefaultContractResolver
                 {
                     NamingStrategy = new CamelCaseNamingStrategy
@@ -479,7 +538,7 @@ namespace QuantConnect.Lean.Engine.Results
         }
 
         /// <summary>
-        /// Set the Algorithm instance for ths result.
+        /// Set the Algorithm instance for this result.
         /// </summary>
         /// <param name="algorithm">Algorithm we're working on.</param>
         /// <param name="startingPortfolioValue">Algorithm starting capital for statistics calculations</param>
@@ -499,6 +558,38 @@ namespace QuantConnect.Lean.Engine.Results
             // Wire algorithm name and tags updates
             algorithm.NameUpdated += (sender, name) => AlgorithmNameUpdated(name);
             algorithm.TagsUpdated += (sender, tags) => AlgorithmTagsUpdated(tags);
+        }
+
+        /// <summary>
+        /// Adds or updates a deployment detail entry. Key value pairs the brokerage, data queue handler or any other component
+        /// wants to share with the user, through the results, and the algorithm, for example account information.
+        /// Sensitive data, like credentials, should never be added
+        /// </summary>
+        /// <param name="key">The deployment detail key</param>
+        /// <param name="value">The deployment detail value</param>
+        public virtual void AddDeploymentDetail(string key, string value)
+        {
+            if (string.IsNullOrEmpty(key))
+            {
+                return;
+            }
+            lock (_deploymentDetails)
+            {
+                _deploymentDetails[key] = value ?? string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// Creates the algorithm configuration to include in the results, taking a snapshot of the current deployment details
+        /// </summary>
+        /// <param name="backtestNodePacket">The associated backtest node packet if any</param>
+        /// <returns>A new <see cref="AlgorithmConfiguration"/> instance</returns>
+        protected AlgorithmConfiguration CreateAlgorithmConfiguration(BacktestNodePacket backtestNodePacket = null)
+        {
+            lock (_deploymentDetails)
+            {
+                return AlgorithmConfiguration.Create(Algorithm, backtestNodePacket);
+            }
         }
 
         /// <summary>
@@ -620,6 +711,38 @@ namespace QuantConnect.Lean.Engine.Results
         protected decimal GetPortfolioValue() => _portfolioValue.Value;
 
         /// <summary>
+        /// Event fired when the algorithm's warm-up period finishes, right before the algorithm's
+        /// <see cref="IAlgorithm.OnWarmupFinished"/> callback is triggered.
+        /// Re-captures the starting portfolio value and dependent baselines, since the value captured
+        /// at setup time used currency conversion rates seeded at the warm-up start
+        /// </summary>
+        public virtual void OnWarmupFinished()
+        {
+            // warm-up has brought the currency conversion rates up to date, so now both holdings prices
+            // and conversion rates are current and we can capture the real starting portfolio value
+            UpdatePortfolioValues(Algorithm.UtcTime, force: true);
+            var currentPortfolioValue = GetPortfolioValue();
+            // only reassign values that actually changed, so unchanged ones keep their original decimal
+            // scale and their statistics string representation
+            if (CumulativeMaxPortfolioValue != currentPortfolioValue)
+            {
+                CumulativeMaxPortfolioValue = currentPortfolioValue;
+            }
+            if (DailyPortfolioValue != currentPortfolioValue)
+            {
+                DailyPortfolioValue = currentPortfolioValue;
+            }
+            if (StartingPortfolioValue != currentPortfolioValue)
+            {
+                StartingPortfolioValue = currentPortfolioValue;
+                // discard any equity bar built during warm-up so the first sample opens at the re-captured value
+                CurrentAlgorithmEquity = null;
+                Log.Trace($"{GetType().Name}.OnWarmupFinished(): " +
+                    $"Re-captured starting portfolio value after warm-up: {StartingPortfolioValue.ToStringInvariant()}");
+            }
+        }
+
+        /// <summary>
         /// Gets the current benchmark value
         /// </summary>
         /// <remarks>Useful so that live trading implementation can freeze the returned value if there is no user exchange open
@@ -636,9 +759,8 @@ namespace QuantConnect.Lean.Engine.Results
             // Force an update for our values before doing our daily sample
             UpdatePortfolioValues(time);
             UpdateBenchmarkValue(time);
-
             var currentPortfolioValue = GetPortfolioValue();
-            var portfolioPerformance = DailyPortfolioValue == 0 ? 0 : Math.Round((currentPortfolioValue - DailyPortfolioValue) * 100 / DailyPortfolioValue, 10);
+            var portfolioPerformance = GetPortfolioPerformance(currentPortfolioValue);
 
             // Update our max portfolio value
             CumulativeMaxPortfolioValue = Math.Max(currentPortfolioValue, CumulativeMaxPortfolioValue);
@@ -657,6 +779,11 @@ namespace QuantConnect.Lean.Engine.Results
 
             // Update daily portfolio value; works because we only call sample once a day
             DailyPortfolioValue = currentPortfolioValue;
+        }
+
+        private decimal GetPortfolioPerformance(decimal currentPortfolioValue)
+        {
+            return DailyPortfolioValue == 0 ? 0 : Math.Round((currentPortfolioValue - DailyPortfolioValue) * 100 / DailyPortfolioValue, 10);
         }
 
         private void SamplePortfolioMargin(DateTime algorithmUtcTime, decimal currentPortfolioValue)
@@ -872,6 +999,127 @@ namespace QuantConnect.Lean.Engine.Results
             ISeriesPoint value,
             string unit = "$");
 
+        private bool _runtimeStatisticRejectedWarningSent;
+
+        /// <summary>
+        /// Maximum number of runtime statistics
+        /// </summary>
+        public const int MaxRuntimeStatisticsCount = 50;
+
+        /// <summary>
+        /// Maximum length of a runtime statistic key and value
+        /// </summary>
+        public const int MaxRuntimeStatisticLength = 200;
+
+        /// <summary>
+        /// Stores a runtime statistic, enforcing the configured count, length and format limits.
+        /// Callers must hold the <see cref="RuntimeStatistics"/> lock.
+        /// </summary>
+        /// <param name="key">Runtime headline statistic name</param>
+        /// <param name="value">Runtime headline statistic value</param>
+        /// <returns>True if the statistic was stored</returns>
+        protected bool TrySetRuntimeStatistic(string key, string value)
+        {
+            if (string.IsNullOrEmpty(key))
+            {
+                return false;
+            }
+            value ??= string.Empty;
+
+            if (key.Length > MaxRuntimeStatisticLength)
+            {
+                key = key.Substring(0, MaxRuntimeStatisticLength);
+            }
+            if (value.Length > MaxRuntimeStatisticLength)
+            {
+                value = value.Substring(0, MaxRuntimeStatisticLength);
+            }
+
+            if (IsEncodedRuntimeStatistic(key) || IsEncodedRuntimeStatistic(value))
+            {
+                SendRuntimeStatisticRejectedWarning($"Runtime statistic '{key}' was ignored: encoded values are not supported, statistics must be human readable text.");
+                return false;
+            }
+
+            if (!RuntimeStatistics.ContainsKey(key) && RuntimeStatistics.Count >= MaxRuntimeStatisticsCount)
+            {
+                SendRuntimeStatisticRejectedWarning($"Runtime statistic '{key}' was ignored: exceeded maximum runtime statistics count, new statistics will be ignored. Limit is currently set at {MaxRuntimeStatisticsCount}.");
+                return false;
+            }
+
+            RuntimeStatistics[key] = value;
+            return true;
+        }
+
+        /// <summary>
+        /// Sends a one time debug message to the algorithm when a runtime statistic is rejected
+        /// </summary>
+        private void SendRuntimeStatisticRejectedWarning(string message)
+        {
+            if (_runtimeStatisticRejectedWarningSent)
+            {
+                return;
+            }
+            _runtimeStatisticRejectedWarningSent = true;
+
+            if (this is IResultHandler resultHandler)
+            {
+                resultHandler.DebugMessage(message);
+            }
+            else
+            {
+                Log.Trace($"BaseResultsHandler.TrySetRuntimeStatistic(): {message}");
+            }
+        }
+
+        /// <summary>
+        /// Determines whether the given text looks like an encoded blob (base64 or hexadecimal) rather than a human readable statistic
+        /// </summary>
+        private static bool IsEncodedRuntimeStatistic(string text)
+        {
+            const int minimumLength = 16;
+            if (text.Length < minimumLength)
+            {
+                return false;
+            }
+
+            var isHex = true;
+            var hasUpper = false;
+            var hasLower = false;
+            var hasDigit = false;
+            var hasLetter = false;
+            foreach (var c in text)
+            {
+                if (char.IsUpper(c))
+                {
+                    hasUpper = true;
+                    hasLetter = true;
+                }
+                else if (char.IsLower(c))
+                {
+                    hasLower = true;
+                    hasLetter = true;
+                }
+                else if (char.IsDigit(c))
+                {
+                    hasDigit = true;
+                }
+                else if (c != '+' && c != '/' && c != '=' && c != '-' && c != '_')
+                {
+                    // whitespace, punctuation, currency symbols, etc. => human readable
+                    return false;
+                }
+
+                if (isHex && !Uri.IsHexDigit(c))
+                {
+                    isHex = false;
+                }
+            }
+
+            // a plain number is fine, hex needs at least one letter; base64 mixes cases and digits
+            return (isHex && hasLetter) || (hasUpper && hasLower && hasDigit);
+        }
+
         /// <summary>
         /// Gets the algorithm runtime statistics
         /// </summary>
@@ -913,6 +1161,10 @@ namespace QuantConnect.Lean.Engine.Results
         {
             State["RuntimeError"] = error;
             State["StackTrace"] = stack;
+            if (Algorithm != null && Algorithm.RunTimeError == null && !string.IsNullOrEmpty(error))
+            {
+                Algorithm.SetRuntimeError(new Exception(error), nameof(IResultHandler.RuntimeError));
+            }
         }
 
         /// <summary>
@@ -959,27 +1211,82 @@ namespace QuantConnect.Lean.Engine.Results
                 // make sure we've taken samples for these series before just blindly requesting them
                 if (charts.TryGetValue(StrategyEquityKey, out var strategyEquity) &&
                     strategyEquity.Series.TryGetValue(EquityKey, out var equity) &&
-                    strategyEquity.Series.TryGetValue(ReturnKey, out var performance) &&
-                    charts.TryGetValue(BenchmarkKey, out var benchmarkChart) &&
-                    benchmarkChart.Series.TryGetValue(BenchmarkKey, out var benchmark))
+                    equity.Values.Count > 0)
                 {
-                    var trades = Algorithm.TradeBuilder.ClosedTrades;
-
-                    BaseSeries portfolioTurnover;
-                    if (charts.TryGetValue(PortfolioTurnoverKey, out var portfolioTurnoverChart))
+                    List<ISeriesPoint> performanceValues = null;
+                    List<ISeriesPoint> benchmarkValues = null;
+                    if (strategyEquity.Series.TryGetValue(ReturnKey, out var performance) &&
+                        charts.TryGetValue(BenchmarkKey, out var benchmarkChart) &&
+                        benchmarkChart.Series.TryGetValue(BenchmarkKey, out var benchmark))
                     {
-                        portfolioTurnoverChart.Series.TryGetValue(PortfolioTurnoverKey, out portfolioTurnover);
+                        performanceValues = performance.Values;
+                        benchmarkValues = benchmark.Values;
+
+                        // Clear temporary values, free memory. We don't need them anymore
+                        if (_temporaryPerformanceValues != null && _temporaryBenchmarkValues != null)
+                        {
+                            lock (_temporaryChartsLock)
+                            {
+                                _temporaryPerformanceValues = null;
+                                _temporaryBenchmarkValues = null;
+                            }
+                        }
                     }
                     else
                     {
-                        portfolioTurnover = new Series();
+                        lock (_temporaryChartsLock)
+                        {
+                            if (Algorithm.UtcTime - _temporaryChartsLastSampleTime >= TimeSpan.FromHours(1))
+                            {
+                                // We don't have performance and/or benchmark values sampled, likely because we are on the first day of the algo
+                                // and we only sample at the end of the day. In this case we will create temporary values for performance and benchmark
+                                // so that we can generate statistics and write trades to the result files
+
+                                // Let's force update and sample both performance and benchmark at the current time since they need to be aligned
+                                var currentPortfolioValue = GetPortfolioValue();
+                                var portfolioPerformance = GetPortfolioPerformance(currentPortfolioValue);
+
+                                if (portfolioPerformance != 0)
+                                {
+                                    performanceValues = _temporaryPerformanceValues ??= new List<ISeriesPoint>();
+                                    performanceValues.Add(new ChartPoint(Algorithm.UtcTime, portfolioPerformance));
+                                    benchmarkValues = _temporaryBenchmarkValues ??= new List<ISeriesPoint>();
+                                    benchmarkValues.Add(new ChartPoint(Algorithm.UtcTime, GetBenchmarkValue()));
+                                    _temporaryChartsLastSampleTime = Algorithm.UtcTime;
+                                }
+                            }
+
+                            if (performanceValues != null && benchmarkValues != null)
+                            {
+                                performanceValues = [.. performanceValues];
+                                benchmarkValues = [.. benchmarkValues];
+                            }
+                        }
                     }
 
-                    statisticsResults = StatisticsBuilder.Generate(trades, profitLoss, equity.Values, performance.Values, benchmark.Values,
-                        portfolioTurnover.Values, StartingPortfolioValue, Algorithm.Portfolio.TotalFees, TotalTradesCount(),
-                        estimatedStrategyCapacity, AlgorithmCurrencySymbol, Algorithm.Transactions, Algorithm.RiskFreeInterestRateModel,
-                        Algorithm.Settings.TradingDaysPerYear.Value // already set in Brokerage|Backtesting-SetupHandler classes
-                        );
+                    var trades = Algorithm.TradeBuilder.ClosedTrades;
+                    if (performanceValues != null && benchmarkValues != null)
+                    {
+                        BaseSeries portfolioTurnover;
+                        if (charts.TryGetValue(PortfolioTurnoverKey, out var portfolioTurnoverChart))
+                        {
+                            portfolioTurnoverChart.Series.TryGetValue(PortfolioTurnoverKey, out portfolioTurnover);
+                        }
+                        else
+                        {
+                            portfolioTurnover = new Series();
+                        }
+
+                        statisticsResults = StatisticsBuilder.Generate(trades, profitLoss, equity.Values, performanceValues, benchmarkValues,
+                            portfolioTurnover.Values, StartingPortfolioValue, Algorithm.Portfolio.TotalFees, TotalTradesCount(),
+                            estimatedStrategyCapacity, AlgorithmCurrencySymbol, Algorithm.Transactions, Algorithm.RiskFreeInterestRateModel,
+                            Algorithm.Settings.TradingDaysPerYear.Value // already set in Brokerage|Backtesting-SetupHandler classes
+                            );
+                    }
+                    else
+                    {
+                        statisticsResults.TotalPerformance.ClosedTrades = trades;
+                    }
                 }
 
                 statisticsResults.AddCustomSummaryStatistics(_customSummaryStatistics);
@@ -1022,6 +1329,18 @@ namespace QuantConnect.Lean.Engine.Results
             var profitLoss = new SortedDictionary<DateTime, decimal>(Algorithm.Transactions.TransactionRecord);
 
             return GenerateStatisticsResults(charts, profitLoss, estimatedStrategyCapacity);
+        }
+
+        /// <summary>
+        /// Prefixes the given message with the algorithm time, matching the format used by
+        /// the algorithm's own log messages (see <see cref="IAlgorithm.Log"/>). Used to normalize
+        /// the timestamp across all algorithm logs and messages.
+        /// </summary>
+        /// <param name="message">The message to format</param>
+        /// <returns>The message prefixed with the algorithm time, or the original message if the algorithm is not yet available</returns>
+        protected string FormatMessage(string message)
+        {
+            return Algorithm != null ? message.PrefixWithAlgorithmTime(Algorithm.Time) : message;
         }
 
         /// <summary>
@@ -1073,7 +1392,7 @@ namespace QuantConnect.Lean.Engine.Results
                         {
                             _packetDroppedWarning = true;
                             // this shouldn't happen in most cases, queue limit is high and consumed often but just in case let's not silently drop packets without a warning
-                            Messages.Enqueue(new HandledErrorPacket(AlgorithmId, "Your algorithm messaging has been rate limited to prevent browser flooding."));
+                            Messages.Enqueue(new HandledErrorPacket(AlgorithmId, FormatMessage("Your algorithm messaging has been rate limited to prevent browser flooding.")));
                         }
                         //if too many in the queue already skip the logging and drop the messages
                         continue;
@@ -1140,6 +1459,21 @@ namespace QuantConnect.Lean.Engine.Results
             if (Algorithm != null && Algorithm.Benchmark != null)
             {
                 _benchmarkValue = new ReferenceWrapper<decimal>(Algorithm.Benchmark.Evaluate(time).SmartRounding());
+            }
+        }
+
+        /// <summary>
+        /// Helper class to store a trade along with its associated orders.
+        /// Used when sending trade updates to the front end.
+        /// </summary>
+        private class PacketTrade : Trade
+        {
+            public List<Order> Orders { get; set; }
+
+            public PacketTrade(Trade trade, List<Order> orders)
+                : base(trade)
+            {
+                Orders = orders;
             }
         }
     }

@@ -39,6 +39,7 @@ using QuantConnect.Packets;
 using QuantConnect.Scheduling;
 using QuantConnect.Securities;
 using QuantConnect.Statistics;
+using QuantConnect.Util;
 using Log = QuantConnect.Logging.Log;
 
 namespace QuantConnect.Tests.Engine
@@ -141,6 +142,7 @@ namespace QuantConnect.Tests.Engine
 
             realtime.Exit();
             results.Exit();
+            transactions.Exit();
             var thousands = nullSynchronizer.Count / 1000d;
             var seconds = sw.Elapsed.TotalSeconds;
             Log.Trace("COUNT: " + nullSynchronizer.Count + "  KPS: " + thousands/seconds);
@@ -189,6 +191,10 @@ namespace QuantConnect.Tests.Engine
             {
             }
 
+            public void OnWarmupFinished()
+            {
+            }
+
             public void DebugMessage(string message)
             {
             }
@@ -228,6 +234,12 @@ namespace QuantConnect.Tests.Engine
             public void SendStatusUpdate(AlgorithmStatus status, string message = "")
             {
             }
+
+            public void AddDeploymentDetail(string key, string value)
+            {
+            }
+
+            public ReadOnlyExtendedDictionary<string, string> DeploymentDetails { get; } = new();
 
             public void RuntimeStatistic(string key, string value)
             {
@@ -385,6 +397,36 @@ namespace QuantConnect.Tests.Engine
             {
                 ++Loops;
                 SetStatus(AlgorithmStatus);
+            }
+        }
+
+        [Test]
+        public void RuntimeErrorFromResultHandlerStopsAlgorithm()
+        {
+            ResultHandlerRuntimeErrorTest.Loops = 0;
+            var parameter = new RegressionTests.AlgorithmStatisticsTestParameters(
+                "QuantConnect.Tests.Engine.AlgorithmManagerTests+ResultHandlerRuntimeErrorTest",
+                new Dictionary<string, string>(),
+                Language.CSharp,
+                AlgorithmStatus.RuntimeError);
+
+            AlgorithmRunner.RunLocalBacktest(parameter.Algorithm,
+                parameter.Statistics,
+                parameter.Language,
+                parameter.ExpectedFinalStatus,
+                algorithmLocation: "QuantConnect.Tests.dll");
+
+            Assert.AreEqual(1, ResultHandlerRuntimeErrorTest.Loops);
+        }
+
+        public class ResultHandlerRuntimeErrorTest : BasicTemplateDailyAlgorithm
+        {
+            public static int Loops { get; set; }
+
+            public override void OnData(Slice data)
+            {
+                ++Loops;
+                Composer.Instance.GetPart<IResultHandler>()?.RuntimeError("Brokerage triggered a fatal error");
             }
         }
     }

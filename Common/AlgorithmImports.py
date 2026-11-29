@@ -19,6 +19,7 @@ import sys
 # current working directory. We therefore construct the absolute path to the
 # start.py file, and find the runtimeconfig.json relative to that.
 path = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(path)
 
 from clr import AddReference
 AddReference("System")
@@ -97,6 +98,11 @@ from datetime import date, time, datetime, timedelta
 from typing import *
 import math
 import json
+
+# "from System import *" shadows Python's builtin Exception with System.Exception, whose
+# except clauses do not catch Python exceptions (TypeError, KeyError, ...).
+# Restore the builtin; "import System" gives explicit access to the CLR type if needed.
+from builtins import Exception
 
 QCAlgorithmFramework = QCAlgorithm
 QCAlgorithmFrameworkBridge = QCAlgorithm

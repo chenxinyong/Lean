@@ -47,14 +47,15 @@ namespace QuantConnect.Algorithm.CSharp
             SetStartDate(2014, 6, 6);
             SetEndDate(2014, 6, 6);
 
-            var aapl = AddEquity(UnderlyingTicker, Resolution.Minute);
+            AddEquity(UnderlyingTicker, Resolution.Minute);
         }
 
         public override void OnData(Slice slice)
         {
             if (Time.Hour == 9 && Time.Minute == 58)
             {
-                AddOption(UnderlyingTicker);
+                var option = AddOption(UnderlyingTicker);
+                option.SetFilter(u => u.StandardsOnly().Strikes(-1, 1).Expiration(0, 35));
             }
 
             AssertValue(slice);

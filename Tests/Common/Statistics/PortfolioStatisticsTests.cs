@@ -89,6 +89,41 @@ namespace QuantConnect.Tests.Common.Statistics
         }
 
         [Test]
+        public void SharpeRatioAndProbabilisticSharpeRatioStayConsistent()
+        {
+            // A low-volatility asset with small positive daily returns
+            var start = new DateTime(2023, 1, 1);
+            var performance = new List<double>();
+            var equity = new SortedDictionary<DateTime, decimal>();
+            var value = 1_000_000m;
+            var random = new Random(42);
+            for (var i = 0; i < 500; i++)
+            {
+                // Random daily return drawn from a normal distribution
+                var z = Math.Sqrt(-2.0 * Math.Log(1 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+                var dailyReturn = 0.00018 + 0.00016 * z;
+                performance.Add(dailyReturn);
+                value *= (decimal)(1 + dailyReturn);
+                equity[start.AddDays(i)] = value;
+            }
+
+            PortfolioStatistics BuildStatistics(decimal riskFreeRate) => new PortfolioStatistics(
+                new SortedDictionary<DateTime, decimal>(), equity, new SortedDictionary<DateTime, decimal>(),
+                performance, performance, 1_000_000m,
+                new ConstantRiskFreeRateInterestRateModel(riskFreeRate), _tradingDaysPerYear);
+
+            // Without a risk-free rate both the Sharpe ratio and the PSR are high
+            var grossStatistics = BuildStatistics(0m);
+            Assert.Greater(grossStatistics.SharpeRatio, 0m);
+            Assert.Greater(grossStatistics.ProbabilisticSharpeRatio, 0.5m);
+
+            // A risk-free rate above the return turns the Sharpe ratio negative, and the PSR drops with it
+            var excessStatistics = BuildStatistics(0.068m);
+            Assert.Less(excessStatistics.SharpeRatio, 0m);
+            Assert.Less(excessStatistics.ProbabilisticSharpeRatio, 0.1m);
+        }
+
+        [Test]
         public void VaRMatchesExternalData()
         {
             var externalFileName = "spy_valueatrisk.csv";
@@ -151,6 +186,26 @@ namespace QuantConnect.Tests.Common.Statistics
             Assert.DoesNotThrow(() => new PortfolioStatistics(profitLoss, equity, portfolioTurnover, listPerformance, listBenchmark, startingCapital, riskFreeInterestRateModel, tradingDaysPerYear));
         }
 
+        [Test]
+        public void PortfolioStatisticsDoesNotFailWhenAlphaExceedsDecimalRange()
+        {
+            var profitLoss = new SortedDictionary<DateTime, decimal>();
+            var equity = new SortedDictionary<DateTime, decimal>();
+            var portfolioTurnover = new SortedDictionary<DateTime, decimal>();
+            // A deposit into a live account shows up as one huge daily return, which caps the annual performance at decimal.MaxValue
+            var listPerformance = new List<double>() { 0.001, 0.004, 1.56, 0.002 };
+            // The benchmark rises on the deposit day and falls overall, so beta is large and the benchmark term of alpha is negative
+            var listBenchmark = new List<double>() { -0.004, -0.006, 0.005, -0.003 };
+            var startingCapital = 100000;
+            var riskFreeInterestRateModel = new InterestRateProvider();
+            var tradingDaysPerYear = 252;
+
+            var statistics = default(PortfolioStatistics);
+            Assert.DoesNotThrow(() => statistics = new PortfolioStatistics(profitLoss, equity, portfolioTurnover, listPerformance, listBenchmark, startingCapital, riskFreeInterestRateModel, tradingDaysPerYear));
+
+            Assert.AreEqual(decimal.MaxValue, statistics.Alpha);
+        }
+
         /// <summary>
         /// Initialize and return Portfolio Statistics depends on input data
         /// </summary>
@@ -178,7 +233,7 @@ namespace QuantConnect.Tests.Common.Statistics
             {
                 new Trade
                 {
-                    Symbol = Symbols.SPY_C_192_Feb19_2016,
+                    Symbols = [Symbols.SPY_C_192_Feb19_2016],
                     EntryTime = time,
                     EntryPrice = 80m,
                     Direction = TradeDirection.Long,
@@ -193,7 +248,7 @@ namespace QuantConnect.Tests.Common.Statistics
                 },
                 new Trade
                 {
-                    Symbol = Symbols.SPY,
+                    Symbols =[Symbols.SPY],
                     EntryTime = time.AddMinutes(20),
                     EntryPrice = 192m,
                     Direction = TradeDirection.Long,

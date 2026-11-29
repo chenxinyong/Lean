@@ -1,4 +1,4 @@
-/*
+﻿/*
  * QUANTCONNECT.COM - Democratizing Finance, Empowering Individuals.
  * Lean Algorithmic Trading Engine v2.0. Copyright 2014 QuantConnect Corporation.
  *
@@ -13,11 +13,6 @@
  * limitations under the License.
 */
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Reflection;
-using System.Threading;
 using Moq;
 using NodaTime;
 using NUnit.Framework;
@@ -26,19 +21,24 @@ using QuantConnect.Algorithm.CSharp;
 using QuantConnect.Brokerages;
 using QuantConnect.Brokerages.Backtesting;
 using QuantConnect.Data;
+using QuantConnect.Data.Market;
+using QuantConnect.Interfaces;
 using QuantConnect.Lean.Engine.Results;
 using QuantConnect.Lean.Engine.TransactionHandlers;
 using QuantConnect.Orders;
-using QuantConnect.Securities;
-using QuantConnect.Data.Market;
-using QuantConnect.Interfaces;
 using QuantConnect.Orders.Fees;
 using QuantConnect.Packets;
+using QuantConnect.Securities;
 using QuantConnect.Tests.Engine.DataFeeds;
 using QuantConnect.Tests.Engine.Setup;
 using QuantConnect.Util;
-using HistoryRequest = QuantConnect.Data.HistoryRequest;
+using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using HistoryRequest = QuantConnect.Data.HistoryRequest;
 
 namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
 {
@@ -49,6 +49,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         private MethodInfo _handleOptionNotification;
         private TestAlgorithm _algorithm;
         private Symbol _symbol;
+        private TestBrokerageTransactionHandler _transactionHandler;
 
         [SetUp]
         public void Initialize()
@@ -62,6 +63,12 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
 
             _handleOptionNotification = typeof(BrokerageTransactionHandler).GetMethod("HandleOptionNotification", BindingFlags.NonPublic | BindingFlags.Instance);
             Assert.IsNotNull(_handleOptionNotification);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            _transactionHandler?.Exit();
         }
 
         private static SubmitOrderRequest MakeOrderRequest(Security security, OrderType orderType, DateTime date)
@@ -93,32 +100,39 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             _algorithm.AddSecurity(symbol);
             _algorithm.Securities[symbol].SetMarketPrice(new Tick(DateTime.UtcNow.AddDays(-1), symbol, 220m, 220m, 220m));
 
-            var brokerageTransactionHandler = new BrokerageTransactionHandler();
+            var transactionHandler = new BrokerageTransactionHandler();
             using var brokerage = new TestingBrokerage();
-            brokerageTransactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
-            var groupOrderManager = new GroupOrderManager(1, 3, 10);
-
-            var comboOrders = new List<ComboMarketOrder>
+            try
             {
-                new ComboMarketOrder(symbol, 10m, DateTime.UtcNow, groupOrderManager) { Status = OrderStatus.Submitted },
-                new ComboMarketOrder(symbol, -10m, DateTime.UtcNow, groupOrderManager) { Status = OrderStatus.PartiallyFilled },
-                new ComboMarketOrder(symbol, 10m, DateTime.UtcNow, groupOrderManager) { Status = OrderStatus.Filled }
-            };
+                var groupOrderManager = new GroupOrderManager(1, 3, 10);
 
-            foreach (var comboOrder in comboOrders)
-            {
-                comboOrder.BrokerId.Add(brokerageOrderId);
-                brokerageTransactionHandler.AddOpenOrder(comboOrder, _algorithm);
+                var comboOrders = new List<ComboMarketOrder>
+                {
+                    new ComboMarketOrder(symbol, 10m, DateTime.UtcNow, groupOrderManager) { Status = OrderStatus.Submitted },
+                    new ComboMarketOrder(symbol, -10m, DateTime.UtcNow, groupOrderManager) { Status = OrderStatus.PartiallyFilled },
+                    new ComboMarketOrder(symbol, 10m, DateTime.UtcNow, groupOrderManager) { Status = OrderStatus.Filled }
+                };
+
+                foreach (var comboOrder in comboOrders)
+                {
+                    comboOrder.BrokerId.Add(brokerageOrderId);
+                    transactionHandler.AddOpenOrder(comboOrder, _algorithm);
+                }
+
+                var openOrders = transactionHandler.GetOrdersByBrokerageId(brokerageOrderId);
+
+                Assert.IsNotEmpty(openOrders);
+                Assert.That(openOrders.Count, Is.EqualTo(expectedComboOrdersCount));
+                Assert.True(openOrders.Any(o => o.Status == OrderStatus.Submitted));
+                Assert.True(openOrders.Any(o => o.Status == OrderStatus.PartiallyFilled));
+                Assert.True(openOrders.Any(o => o.Status == OrderStatus.Filled));
             }
-
-            var openOrders = brokerageTransactionHandler.GetOrdersByBrokerageId(brokerageOrderId);
-
-            Assert.IsNotEmpty(openOrders);
-            Assert.That(openOrders.Count, Is.EqualTo(expectedComboOrdersCount));
-            Assert.True(openOrders.Any(o => o.Status == OrderStatus.Submitted));
-            Assert.True(openOrders.Any(o => o.Status == OrderStatus.PartiallyFilled));
-            Assert.True(openOrders.Any(o => o.Status == OrderStatus.Filled));
+            finally
+            {
+                transactionHandler.Exit();
+            }
         }
 
         [Test]
@@ -134,9 +148,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             algorithm.SetFinishedWarmingUp();
 
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(algorithm);
-            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
 
             // Set up security
             security.SetMarketPrice(new Tick(reference, security.Symbol, 300, 300));
@@ -157,9 +171,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.New);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             // Assert
             Assert.IsTrue(orderRequest.Response.IsProcessed);
@@ -167,7 +181,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(OrderStatus.Submitted, orderTicket.Status);
 
             // Assert the order tag is set to the default one
-            var order = transactionHandler.GetOpenOrders().Single();
+            var order = _transactionHandler.GetOpenOrders().Single();
             Assert.AreEqual(orderType, order.Type);
             Assert.AreEqual(order.GetDefaultTag(), order.Tag);
         }
@@ -176,23 +190,23 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void OrderQuantityIsFlooredToNearestMultipleOfLotSizeWhenLongOrderIsRounded()
         {
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates the order
             var security = _algorithm.Securities[_symbol];
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1600, 0, 0, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.New);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             // Assert
             Assert.IsTrue(orderRequest.Response.IsProcessed);
@@ -206,28 +220,28 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void BrokerageOrderIdChanged()
         {
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var testBrokerage = new TestBroker(_algorithm, true);
-            transactionHandler.Initialize(_algorithm, testBrokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, testBrokerage, new BacktestingResultHandler());
 
             // Creates the order
             var security = _algorithm.Securities[_symbol];
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1600, 0, 0, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
-            var originalBrokerageOrderId = transactionHandler.GetOrderById(orderTicket.OrderId).BrokerId;
+            var originalBrokerageOrderId = _transactionHandler.GetOrderById(orderTicket.OrderId).BrokerId;
             var orderIdChanged = new BrokerageOrderIdChangedEvent { OrderId = orderTicket.OrderId, BrokerId = new List<string> { "asd" } };
             testBrokerage.OnOrderIdChangedEventPublic(orderIdChanged);
 
-            var newBrokerageOrderId = transactionHandler.GetOrderById(orderTicket.OrderId).BrokerId;
+            var newBrokerageOrderId = _transactionHandler.GetOrderById(orderTicket.OrderId).BrokerId;
             Assert.AreNotEqual(originalBrokerageOrderId, newBrokerageOrderId);
             Assert.AreEqual(1, newBrokerageOrderId.Count);
             Assert.AreEqual("asd", newBrokerageOrderId[0]);
@@ -237,23 +251,23 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void OrderQuantityIsCeiledToNearestMultipleOfLotSizeWhenShortOrderIsRounded()
         {
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates the order
             var security = _algorithm.Securities[_symbol];
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, -1600, 0, 0, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.New);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             // Assert
             Assert.IsTrue(orderRequest.Response.IsProcessed);
@@ -263,27 +277,175 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(-1000, orderTicket.Quantity);
         }
 
-        [Test]
-        public void OrderIsNotPlacedWhenOrderIsLowerThanLotSize()
+        // A locate belongs only on an order that opens a short position. Each case: the order
+        // properties carrying the locate, the holdings before the order, the order quantity, and
+        // whether the locate must survive the submit. A position side set in the properties wins
+        // over the holdings-based mapping.
+        private static IEnumerable<TestCaseData> LocateCleanupCases()
+        {
+            // Bloomberg carries the locate as raw fix tags
+            yield return new TestCaseData(CreateLocateBrokerTagProperties(), 0m, -10m, true)
+                .SetName("ShortSellKeepsLocateBroker");
+            yield return new TestCaseData(CreateLocateBrokerTagProperties(), 0m, 10m, false)
+                .SetName("BuyToOpenDropsLocateBroker");
+            yield return new TestCaseData(CreateLocateBrokerTagProperties(), 20m, -10m, false)
+                .SetName("SellToCloseDropsLocateBroker");
+            yield return new TestCaseData(CreateLocateBrokerTagProperties(), -10m, 10m, false)
+                .SetName("BuyToCloseDropsLocateBroker");
+            yield return new TestCaseData(CreateLocateBrokerTagProperties(), 100m, -300m, true)
+                .SetName("CrossZeroSellKeepsLocateBroker");
+            yield return new TestCaseData(CreateLocateTagProperties(), 0m, -10m, true)
+                .SetName("ShortSellKeepsLocateTags");
+            yield return new TestCaseData(CreateLocateTagProperties(), 20m, -10m, false)
+                .SetName("SellToCloseDropsLocateTags");
+            yield return new TestCaseData(new BloombergFixOrderProperties { LocateBroker = "MLCO", PositionSide = OrderPosition.SellToOpen }, 20m, -10m, true)
+                .SetName("BloombergFixPositionSideShortKeepsLocate");
+            yield return new TestCaseData(new BloombergFixOrderProperties { LocateBroker = "MLCO", PositionSide = OrderPosition.SellToClose }, 0m, -10m, false)
+                .SetName("BloombergFixPositionSideCloseDropsLocate");
+
+            // Quant Bridge keeps the locate broker and locate id together; either one alone counts
+            yield return new TestCaseData(new QuantBridgeOrderProperties { LocateBroker = "MLCO", LocateId = "LOC-123" }, 0m, -10m, true)
+                .SetName("ShortSellKeepsQuantBridgeLocate");
+            yield return new TestCaseData(new QuantBridgeOrderProperties { LocateBroker = "MLCO", LocateId = "LOC-123" }, 100m, -300m, true)
+                .SetName("CrossZeroSellKeepsQuantBridgeLocate");
+            yield return new TestCaseData(new QuantBridgeOrderProperties { LocateBroker = "MLCO", LocateId = "LOC-123" }, 20m, -10m, false)
+                .SetName("SellToCloseDropsQuantBridgeLocate");
+            yield return new TestCaseData(new QuantBridgeOrderProperties { LocateId = "LOC-123" }, 0m, -10m, true)
+                .SetName("ShortSellKeepsLoneLocateId");
+            yield return new TestCaseData(new QuantBridgeOrderProperties { LocateId = "LOC-123" }, 20m, -10m, false)
+                .SetName("SellToCloseDropsLoneLocateId");
+            yield return new TestCaseData(new QuantBridgeOrderProperties { LocateBroker = "MLCO", LocateId = "LOC-123", PositionSide = OrderPosition.SellToOpen }, 20m, -10m, true)
+                .SetName("QuantBridgePositionSideShortKeepsLocate");
+            yield return new TestCaseData(new QuantBridgeOrderProperties { LocateBroker = "MLCO", LocateId = "LOC-123", PositionSide = OrderPosition.SellToClose }, 0m, -10m, false)
+                .SetName("QuantBridgePositionSideCloseDropsLocate");
+
+            // Wolverine carries the locate broker only
+            yield return new TestCaseData(new WolverineOrderProperties { LocateBroker = "MLCO", PositionSide = OrderPosition.SellToOpen }, 20m, -10m, true)
+                .SetName("WolverinePositionSideShortKeepsLocate");
+            yield return new TestCaseData(new WolverineOrderProperties { LocateBroker = "MLCO", PositionSide = OrderPosition.SellToClose }, 0m, -10m, false)
+                .SetName("WolverinePositionSideCloseDropsLocate");
+        }
+
+        [TestCaseSource(nameof(LocateCleanupCases))]
+        public void KeepsLocateOnlyOnShortSells(IOrderProperties properties, decimal holdings, decimal quantity, bool locateKept)
         {
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates the order
-            var security = _algorithm.Securities[_symbol];
-            var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 600, 0, 0, DateTime.Now, "");
+            _algorithm.SetBrokerageModel(BrokerageName.Default);
+            var security = _algorithm.AddSecurity(Symbols.AAPL);
+            security.SetMarketPrice(new Tick(DateTime.UtcNow.AddDays(-1), security.Symbol, 100m, 100m, 100m));
+            security.Holdings.SetHoldings(100m, holdings);
+            var locateBefore = GetLocateState(properties);
+            var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, quantity, 0, 0, DateTime.UtcNow, "", properties);
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
+
+            // Assert: the placed order carries the locate only when it opens a short
+            Assert.IsTrue(orderRequest.Response.IsSuccess);
+            var placed = _transactionHandler.GetOrderById(orderTicket.OrderId).Properties;
+            Assert.AreEqual(locateKept ? locateBefore : default, GetLocateState(placed));
+
+            // The caller's own object is never touched
+            Assert.AreEqual(locateBefore, GetLocateState(properties));
+        }
+
+        [Test]
+        public void RemovingLocateSendsOneTimeWarning()
+        {
+            //Initializes the transaction handler
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            using var brokerage = new BacktestingBrokerage(_algorithm);
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+
+            _algorithm.SetBrokerageModel(BrokerageName.Default);
+            var security = _algorithm.AddSecurity(Symbols.AAPL);
+            security.SetMarketPrice(new Tick(DateTime.UtcNow.AddDays(-1), security.Symbol, 100m, 100m, 100m));
+            security.Holdings.SetHoldings(100m, 20m);
+
+            // Two sells that close the long, each dropping its locate
+            _algorithm.Transactions.SetOrderProcessor(_transactionHandler);
+            for (var i = 0; i < 2; i++)
+            {
+                var properties = new QuantBridgeOrderProperties { LocateBroker = "MLCO" };
+                var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, -10, 0, 0, DateTime.UtcNow, "", properties);
+                _algorithm.Transactions.ProcessRequest(orderRequest);
+                _transactionHandler.HandleOrderRequest(orderRequest);
+                Assert.IsTrue(orderRequest.Response.IsSuccess);
+
+                // The order got a cleaned clone; the caller's own object is never touched
+                Assert.IsNull(((QuantBridgeOrderProperties)_transactionHandler.GetOrderById(orderRequest.OrderId).Properties).LocateBroker);
+                Assert.AreEqual("MLCO", properties.LocateBroker);
+            }
+
+            // The warning goes out once, for the first removal only
+            Assert.AreEqual(1, _algorithm.ErrorMessages.Count(message => message.Contains("locate", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        // The locate fields of each supported properties type as one comparable value;
+        // all null means the order carries no locate.
+        private static (string LocateBroker, string LocateId, string LocateBrokerTag, string LocateReqdTag) GetLocateState(IOrderProperties properties)
+        {
+            return properties switch
+            {
+                QuantBridgeOrderProperties quantBridge => (quantBridge.LocateBroker, quantBridge.LocateId, null, null),
+                WolverineOrderProperties wolverine => (wolverine.LocateBroker, null, null, null),
+                FixOrderProperties fix => (null, null, GetTag(fix, "5700"), GetTag(fix, "114")),
+                _ => default
+            };
+        }
+
+        private static string GetTag(FixOrderProperties properties, string tag)
+        {
+            properties.AdditionalProperties.TryGetValue(tag, out var value);
+            return value;
+        }
+
+        private static BloombergFixOrderProperties CreateLocateBrokerTagProperties()
+        {
+            // the property is a passthrough of the 5700 tag in AdditionalProperties
+            return new BloombergFixOrderProperties { LocateBroker = "MLCO" };
+        }
+
+        private static BloombergFixOrderProperties CreateLocateTagProperties()
+        {
+            var properties = new BloombergFixOrderProperties();
+            properties.AdditionalProperties["114"] = "N";
+            properties.AdditionalProperties["5700"] = "MLCO";
+            return properties;
+        }
+
+        [Test]
+        public void OrderIsNotPlacedWhenOrderIsLowerThanLotSize()
+        {
+            //Initializes the transaction handler
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            using var brokerage = new BacktestingBrokerage(_algorithm);
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+
+            // Creates the order
+            var security = _algorithm.Securities[_symbol];
+            var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 600, 0, 0, DateTime.Now, "");
+
+            // Mock the order processor
+            var orderProcessorMock = new Mock<IOrderProcessor>();
+            orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
+            _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
+
+            // Act
+            var orderTicket = _transactionHandler.Process(orderRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.New);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             // 600 after round off becomes 0 -> order is not placed
             Assert.IsTrue(orderRequest.Response.IsProcessed);
@@ -295,32 +457,32 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void GetOpenOrderTicketsDoesWorksCorrectly()
         {
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates the order
             var security = _algorithm.Securities[_symbol];
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1000, 0, 0, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
-            var newTicket = transactionHandler.GetOpenOrderTickets(ticket => ticket.Symbol == security.Symbol).Single();
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            var newTicket = _transactionHandler.GetOpenOrderTickets(ticket => ticket.Symbol == security.Symbol).Single();
             Assert.IsTrue(orderTicket.Status == OrderStatus.New);
             Assert.AreEqual(newTicket, orderTicket);
 
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsFalse(orderRequest.Response.IsError);
             Assert.IsTrue(orderTicket.Status == OrderStatus.Submitted);
 
-            var processedTicket = transactionHandler.GetOpenOrderTickets(ticket => ticket.Symbol == security.Symbol).ToList();
+            var processedTicket = _transactionHandler.GetOpenOrderTickets(ticket => ticket.Symbol == security.Symbol).ToList();
             Assert.IsNotEmpty(processedTicket);
         }
 
@@ -328,33 +490,33 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void GetOpenOrderTicketsDoesNotReturnInvalidatedOrder()
         {
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates the order
             var security = _algorithm.Securities[_symbol];
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 600, 0, 0, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
-            var newTicket = transactionHandler.GetOpenOrderTickets(ticket => ticket.Symbol == security.Symbol).Single();
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            var newTicket = _transactionHandler.GetOpenOrderTickets(ticket => ticket.Symbol == security.Symbol).Single();
             Assert.IsTrue(orderTicket.Status == OrderStatus.New);
             Assert.AreEqual(newTicket, orderTicket);
 
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             // 600 after round off becomes 0 -> order is not placed
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsError);
             Assert.IsTrue(orderTicket.Status == OrderStatus.Invalid);
 
-            var processedTicket = transactionHandler.GetOpenOrderTickets(ticket => ticket.Symbol == security.Symbol).ToList();
+            var processedTicket = _transactionHandler.GetOpenOrderTickets(ticket => ticket.Symbol == security.Symbol).ToList();
             Assert.IsEmpty(processedTicket);
         }
 
@@ -370,16 +532,16 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         [TestCase("VIXW", "1.16", "1.16")]
         [TestCase("VIXW", "4.14", "4.14")]
         [TestCase("VIXW", "4.16", "4.16")]
-        public void DynamicIndexOptionPriceRoundeding(string indexOption, string orderPriceStr, string expectedPriceStr)
+        public void DynamicIndexOptionPriceRounding(string indexOption, string orderPriceStr, string expectedPriceStr)
         {
             var orderPrice = decimal.Parse(orderPriceStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture);
             var expectedPrice = decimal.Parse(expectedPriceStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture);
 
             //Initializes the transaction handler
             _algorithm.SetBrokerageModel(new DefaultBrokerageModel());
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates the order
             var security = _algorithm.AddIndexOption(indexOption);
@@ -387,15 +549,15 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 10, orderPrice, orderPrice, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.New);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             // Assert
             Assert.IsTrue(orderRequest.Response.IsProcessed);
@@ -410,9 +572,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void LimitOrderPriceIsRounded()
         {
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates the order
             var security = _algorithm.Securities[_symbol];
@@ -420,15 +582,15 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1600, 1.12121212m, 1.12121212m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.New);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             // Assert
             Assert.IsTrue(orderRequest.Response.IsProcessed);
@@ -444,9 +606,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void StopMarketOrderPriceIsRounded()
         {
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates the order
             var security = _algorithm.Securities[_symbol];
@@ -454,15 +616,15 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.StopMarket, security.Type, security.Symbol, 1600, 1.12131212m, 1.12131212m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.New);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             // Assert
             Assert.IsTrue(orderRequest.Response.IsProcessed);
@@ -478,9 +640,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void TrailingStopOrderPriceIsRounded([Values] bool trailingAsPercentage)
         {
             //Initialize the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Create the order
             _algorithm.SetBrokerageModel(new DefaultBrokerageModel());
@@ -497,9 +659,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.New);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             // Assert
             Assert.IsTrue(orderRequest.Response.IsProcessed);
@@ -528,9 +690,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             algorithm.SetFinishedWarmingUp();
 
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(algorithm);
-            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
 
             var expectedGroupOrderLimitPrice = 0m;
             if (orderType == OrderType.ComboLimit)
@@ -575,13 +737,13 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket1 = transactionHandler.Process(orderRequest1);
+            var orderTicket1 = _transactionHandler.Process(orderRequest1);
             Assert.AreEqual(OrderStatus.New, orderTicket1.Status);
-            transactionHandler.HandleOrderRequest(orderRequest1);
+            _transactionHandler.HandleOrderRequest(orderRequest1);
 
-            var orderTicket2 = transactionHandler.Process(orderRequest2);
+            var orderTicket2 = _transactionHandler.Process(orderRequest2);
             Assert.AreEqual(OrderStatus.New, orderTicket2.Status);
-            transactionHandler.HandleOrderRequest(orderRequest2);
+            _transactionHandler.HandleOrderRequest(orderRequest2);
 
             // Assert
             Assert.IsTrue(orderRequest1.Response.IsProcessed);
@@ -601,9 +763,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void OrderCancellationTransitionsThroughCancelPendingStatus()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
@@ -611,33 +773,33 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Submit and process a limit order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
             Assert.IsTrue(orderTicket.Status == OrderStatus.Submitted);
 
             // Cancel the order
             var cancelRequest = new CancelOrderRequest(DateTime.Now, orderTicket.OrderId, "");
-            transactionHandler.Process(cancelRequest);
+            _transactionHandler.Process(cancelRequest);
             Assert.IsTrue(cancelRequest.Response.IsProcessed);
             Assert.IsTrue(cancelRequest.Response.IsSuccess);
             Assert.IsTrue(cancelRequest.Status == OrderRequestStatus.Processing);
             Assert.IsTrue(orderTicket.Status == OrderStatus.CancelPending);
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 1);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 1);
 
-            transactionHandler.HandleOrderRequest(cancelRequest);
+            _transactionHandler.HandleOrderRequest(cancelRequest);
             Assert.IsTrue(cancelRequest.Response.IsProcessed);
             Assert.IsTrue(cancelRequest.Response.IsSuccess);
             Assert.IsTrue(cancelRequest.Status == OrderRequestStatus.Processed);
             Assert.IsTrue(orderTicket.Status == OrderStatus.Canceled);
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 0);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 0);
 
             // Check CancelPending was sent
             Assert.AreEqual(_algorithm.OrderEvents.Count, 3);
@@ -665,12 +827,12 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             var security = algo.AddEquity("YGTY");
             security.SetMarketPrice(new Tick { Value = securityPrice });
 
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             var brokerage = new Mock<IBrokerage>();
-            transactionHandler.Initialize(algo, brokerage.Object, null);
+            _transactionHandler.Initialize(algo, brokerage.Object, null);
 
             var order = new LimitOrder(security.Symbol, 1000, orderPrice, DateTime.UtcNow);
-            transactionHandler.RoundOrderPrices(order, security);
+            _transactionHandler.RoundOrderPrices(order, security);
 
             Assert.AreEqual(expected, order.LimitPrice);
         }
@@ -688,16 +850,51 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             var security = algo.AddSecurity(SecurityType.Crypto, "BTCUSD", Resolution.Hour, Market.Coinbase, false, 1m, true);
 
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(algo);
-            transactionHandler.Initialize(algo, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(algo, brokerage, new BacktestingResultHandler());
 
             // Creates the order
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 123.123456789m, 0, 0, DateTime.Now, "");
             var order = Order.CreateOrder(orderRequest);
-            var actual = transactionHandler.RoundOffOrder(order, security);
+            var actual = _transactionHandler.RoundOffOrder(order, security);
 
             Assert.AreEqual(123.12345678m, actual);
+        }
+
+        [Test]
+        public void PriceRoundingWarningLogsOnlyOnceWithMultipleOrders()
+        {
+            var algo = new QCAlgorithm();
+            algo.SubscriptionManager.SetDataManager(new DataManagerStub(algo));
+            algo.SetBrokerageModel(BrokerageName.Default);
+
+            var security = algo.AddSecurity(SecurityType.Equity, "SPY", Resolution.Minute, Market.USA, false, 1m, false);
+            security.PriceVariationModel = new TestPriceVariationModel(0.01m);
+
+            var transactionHandler = new TestBrokerageTransactionHandler();
+            using var brokerage = new BacktestingBrokerage(algo);
+            transactionHandler.Initialize(algo, brokerage, new BacktestingResultHandler());
+            var hasLoggedField = typeof(BrokerageTransactionHandler).GetField("_hasLoggedPriceRoundingWarning", BindingFlags.NonPublic | BindingFlags.Instance);
+            var hasLogged = (bool)hasLoggedField.GetValue(transactionHandler);
+
+            Assert.IsFalse(hasLogged);
+
+            var date = new DateTime(2013, 10, 7, 9, 35, 0);
+            var orders = new[]
+            {
+                new LimitOrder(security.Symbol, 1000, 123.252m, date),
+                new LimitOrder(security.Symbol, 1000, 234.259m, date.AddDays(1)),
+                new LimitOrder(security.Symbol, 1000, 345.225m, date.AddDays(2)),
+                new LimitOrder(security.Symbol, 1000, 456.235m, date.AddDays(3))
+            };
+
+            for (int i = 0; i < orders.Length; i++)
+            {
+                transactionHandler.RoundOrderPrices(orders[i], security);
+                hasLogged = (bool)hasLoggedField.GetValue(transactionHandler);
+                Assert.IsTrue(hasLogged);
+            }
         }
 
         [Test]
@@ -713,14 +910,14 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             var security = algo.AddSecurity(SecurityType.Crypto, "BTCUSD", Resolution.Hour, Market.Coinbase, false, 1m, true);
 
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(algo);
-            transactionHandler.Initialize(algo, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(algo, brokerage, new BacktestingResultHandler());
 
             // Creates the order
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, -123.123456789m, 0, 0, DateTime.Now, "");
             var order = Order.CreateOrder(orderRequest);
-            var actual = transactionHandler.RoundOffOrder(order, security);
+            var actual = _transactionHandler.RoundOffOrder(order, security);
 
             Assert.AreEqual(-123.12345678m, actual);
         }
@@ -738,14 +935,14 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             var security = algo.AddSecurity(SecurityType.Crypto, "BTCUSD", Resolution.Hour, Market.Coinbase, false, 1m, true);
 
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(algo);
-            transactionHandler.Initialize(algo, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(algo, brokerage, new BacktestingResultHandler());
 
             // Creates the order
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 0.000000009m, 0, 0, DateTime.Now, "");
             var order = Order.CreateOrder(orderRequest);
-            var actual = transactionHandler.RoundOffOrder(order, security);
+            var actual = _transactionHandler.RoundOffOrder(order, security);
 
             Assert.AreEqual(0, actual);
         }
@@ -753,19 +950,19 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         [Test]
         public void InvalidUpdateOrderRequestShouldNotInvalidateCanceledOrder()
         {
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new NoSubmitTestBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             var security = _algorithm.Securities[_symbol];
             var price = 1.12m;
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            _algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
 
@@ -774,8 +971,8 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(OrderStatus.Submitted, orderTicket.Status);
 
             var updateRequest = new UpdateOrderRequest(DateTime.Now, orderTicket.OrderId, new UpdateOrderFields() { Quantity = 10000 });
-            var updateTicket = transactionHandler.Process(updateRequest);
-            transactionHandler.HandleOrderRequest(updateRequest);
+            _transactionHandler.Process(updateRequest);
+            _transactionHandler.HandleOrderRequest(updateRequest);
             Assert.AreEqual(OrderRequestStatus.Processed, updateRequest.Status);
             Assert.IsTrue(updateRequest.Response.IsSuccess);
 
@@ -796,19 +993,19 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         [Test]
         public void InvalidUpdateOrderRequestShouldNotInvalidateFilledOrder()
         {
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new NoSubmitTestBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             var security = _algorithm.Securities[_symbol];
             var price = 1.12m;
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            _algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
 
@@ -817,8 +1014,8 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(OrderStatus.Submitted, orderTicket.Status);
 
             var updateRequest = new UpdateOrderRequest(DateTime.Now, orderTicket.OrderId, new UpdateOrderFields() { Quantity = 10000 });
-            var updateTicket = transactionHandler.Process(updateRequest);
-            transactionHandler.HandleOrderRequest(updateRequest);
+            _transactionHandler.Process(updateRequest);
+            _transactionHandler.HandleOrderRequest(updateRequest);
             Assert.AreEqual(OrderRequestStatus.Processed, updateRequest.Status);
             Assert.IsTrue(updateRequest.Response.IsSuccess);
 
@@ -844,9 +1041,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void InvalidUpdateOrderRequestShouldNotInvalidateOrder()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
             _algorithm.SetBrokerageModel(new TestBrokerageModel());
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
@@ -854,25 +1051,25 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Submit and process a limit order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
 
             var updateRequest = new UpdateOrderRequest(DateTime.Now, orderTicket.OrderId, new UpdateOrderFields());
-            transactionHandler.Process(updateRequest);
+            _transactionHandler.Process(updateRequest);
             Assert.AreEqual(updateRequest.Status, OrderRequestStatus.Processing);
             Assert.IsTrue(updateRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
 
-            transactionHandler.HandleOrderRequest(updateRequest);
+            _transactionHandler.HandleOrderRequest(updateRequest);
             Assert.IsFalse(updateRequest.Response.ErrorMessage.IsNullOrEmpty());
             Assert.IsTrue(updateRequest.Response.IsError);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
@@ -886,9 +1083,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void UpdateOrderRequestShouldWork()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
@@ -896,25 +1093,25 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Submit and process a limit order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
 
             var updateRequest = new UpdateOrderRequest(DateTime.Now, orderTicket.OrderId, new UpdateOrderFields());
-            transactionHandler.Process(updateRequest);
+            _transactionHandler.Process(updateRequest);
             Assert.AreEqual(updateRequest.Status, OrderRequestStatus.Processing);
             Assert.IsTrue(updateRequest.Response.IsSuccess);
             Assert.AreEqual(OrderStatus.Submitted, orderTicket.Status);
 
-            transactionHandler.HandleOrderRequest(updateRequest);
+            _transactionHandler.HandleOrderRequest(updateRequest);
             Assert.IsTrue(updateRequest.Response.IsSuccess);
             Assert.AreEqual(OrderStatus.UpdateSubmitted, orderTicket.Status);
 
@@ -927,10 +1124,10 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void UpdatePartiallyFilledOrderRequestShouldWork()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using (var broker = new BacktestingBrokerage(_algorithm))
             {
-                transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+                _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
                 // Creates a limit order
                 var security = _algorithm.Securities[_symbol];
@@ -941,15 +1138,15 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
                 var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1000, 0,
                     1.11m, DateTime.Now, "");
 
-                // Mock the the order processor
+                // Mock the order processor
                 var orderProcessorMock = new Mock<IOrderProcessor>();
                 orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>()))
                     .Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
                 _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
                 // Submit and process a limit order
-                var orderTicket = transactionHandler.Process(orderRequest);
-                transactionHandler.HandleOrderRequest(orderRequest);
+                var orderTicket = _transactionHandler.Process(orderRequest);
+                _transactionHandler.HandleOrderRequest(orderRequest);
                 Assert.IsTrue(orderRequest.Response.IsProcessed);
                 Assert.IsTrue(orderRequest.Response.IsSuccess);
                 Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
@@ -958,12 +1155,12 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
                 Assert.AreEqual(orderTicket.Status, OrderStatus.PartiallyFilled);
 
                 var updateRequest = new UpdateOrderRequest(DateTime.Now, orderTicket.OrderId, new UpdateOrderFields());
-                transactionHandler.Process(updateRequest);
+                _transactionHandler.Process(updateRequest);
                 Assert.AreEqual(updateRequest.Status, OrderRequestStatus.Processing);
                 Assert.IsTrue(updateRequest.Response.IsSuccess);
                 Assert.AreEqual(OrderStatus.PartiallyFilled, orderTicket.Status);
 
-                transactionHandler.HandleOrderRequest(updateRequest);
+                _transactionHandler.HandleOrderRequest(updateRequest);
                 Assert.IsTrue(updateRequest.Response.IsSuccess);
                 Assert.AreEqual(OrderStatus.UpdateSubmitted, orderTicket.Status);
 
@@ -979,13 +1176,13 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void UpdateOrderRequestShouldFailForInvalidOrder()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
-            _algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
             var orderTicket = _algorithm.MarketOrder(security.Symbol, 1);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Invalid);
@@ -998,13 +1195,13 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void CancelOrderRequestShouldFailForInvalidOrder()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
-            _algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
             var orderTicket = _algorithm.MarketOrder(security.Symbol, 1);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Invalid);
@@ -1017,9 +1214,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void UpdateOrderRequestShouldFailForFilledOrder()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
@@ -1027,14 +1224,14 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Submit and process a limit order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
@@ -1043,7 +1240,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(orderTicket.Status, OrderStatus.Filled);
 
             var updateRequest = new UpdateOrderRequest(DateTime.Now, orderTicket.OrderId, new UpdateOrderFields() { Quantity = 100 });
-            transactionHandler.Process(updateRequest);
+            _transactionHandler.Process(updateRequest);
             Assert.AreEqual(updateRequest.Status, OrderRequestStatus.Error);
             Assert.IsTrue(updateRequest.Response.IsError);
             Assert.AreEqual(updateRequest.Response.ErrorCode, OrderResponseErrorCode.InvalidOrderStatus);
@@ -1058,9 +1255,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void TagUpdateOrderRequestShouldSucceedForFilledOrder()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
@@ -1068,14 +1265,14 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Submit and process a limit order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
@@ -1084,7 +1281,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(orderTicket.Status, OrderStatus.Filled);
 
             var updateRequest = new UpdateOrderRequest(DateTime.Now, orderTicket.OrderId, new UpdateOrderFields() { Tag = "New tag" });
-            transactionHandler.Process(updateRequest);
+            _transactionHandler.Process(updateRequest);
             Assert.AreEqual(updateRequest.Status, OrderRequestStatus.Processing);
             Assert.IsTrue(updateRequest.Response.IsSuccess);
 
@@ -1097,9 +1294,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void UpdateOrderRequestShouldFailForNewOrderStatus()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new NoSubmitTestBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
@@ -1107,20 +1304,20 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Submit and process a limit order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.New);
 
             var updateRequest = new UpdateOrderRequest(DateTime.Now, orderTicket.OrderId, new UpdateOrderFields());
-            transactionHandler.Process(updateRequest);
+            _transactionHandler.Process(updateRequest);
             Assert.AreEqual(updateRequest.Status, OrderRequestStatus.Error);
             Assert.IsTrue(updateRequest.Response.IsError);
             Assert.AreEqual(updateRequest.Response.ErrorCode, OrderResponseErrorCode.InvalidNewOrderStatus);
@@ -1133,9 +1330,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void CancelOrderRequestShouldFailForNewOrderStatus()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new NoSubmitTestBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
@@ -1143,20 +1340,20 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Submit and process a limit order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.New);
 
             var cancelRequest = new CancelOrderRequest(DateTime.Now, orderTicket.OrderId, "");
-            transactionHandler.Process(cancelRequest);
+            _transactionHandler.Process(cancelRequest);
             Assert.AreEqual(cancelRequest.Status, OrderRequestStatus.Error);
             Assert.IsTrue(cancelRequest.Response.IsError);
             Assert.AreEqual(cancelRequest.Response.ErrorCode, OrderResponseErrorCode.InvalidNewOrderStatus);
@@ -1168,19 +1365,19 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         [Test]
         public void CancelOrderTicket()
         {
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new NoSubmitTestBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             var security = _algorithm.Securities[_symbol];
             var price = 1.12m;
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            _algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.New);
@@ -1207,32 +1404,171 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         }
 
         [Test]
+        public void ExitLeavesQueuedRequestsUntouchedInSynchronousMode()
+        {
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            using var brokerage = new NoSubmitTestBrokerage(_algorithm);
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+
+            var security = _algorithm.Securities[_symbol];
+            var price = 1.12m;
+            security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
+            var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
+
+            _algorithm.Transactions.SetOrderProcessor(_transactionHandler);
+
+            // submit a limit order and drain the queue like the engine would, then move it to submitted
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.PumpPendingRequests();
+            Assert.IsTrue(orderRequest.Response.IsSuccess);
+            var submitted = new OrderEvent(_algorithm.Transactions.GetOpenOrders().Single(), _algorithm.UtcTime, OrderFee.Zero)
+            { Status = OrderStatus.Submitted };
+            brokerage.PublishOrderEvent(submitted);
+            Assert.AreEqual(OrderStatus.Submitted, orderTicket.Status);
+
+            // queue an update without draining, like one issued in OnEndOfAlgorithm after the last pump
+            var updateRequest = new UpdateOrderRequest(DateTime.UtcNow, orderTicket.OrderId, new UpdateOrderFields { Quantity = 2000 });
+            _transactionHandler.Process(updateRequest);
+            Assert.AreEqual(OrderRequestStatus.Processing, updateRequest.Status);
+
+            // the synchronous dispose leaves the queued request untouched, as it always has in backtesting
+            _transactionHandler.Exit();
+            Assert.AreEqual(OrderRequestStatus.Processing, updateRequest.Status);
+            Assert.AreEqual(1000, orderTicket.Quantity);
+        }
+
+        // A slow OnOrderEvent handler blocks the order event lock, and for Python the GIL, so the user is
+        // warned once and the measurement stops afterwards.
+        [Test]
+        public void SlowOnOrderEventHandlerWarnsOnlyOnce()
+        {
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            using var brokerage = new NoSubmitTestBrokerage(_algorithm);
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            // any handler run exceeds a negative threshold, even one under the millisecond tick resolution
+            _transactionHandler.SlowOnOrderEventThreshold = TimeSpan.FromTicks(-1);
+
+            var security = _algorithm.Securities[_symbol];
+            var price = 1.12m;
+            security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
+            var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
+            _algorithm.Transactions.SetOrderProcessor(_transactionHandler);
+            _transactionHandler.Process(orderRequest);
+            _transactionHandler.PumpPendingRequests();
+
+            var order = _algorithm.Transactions.GetOpenOrders().Single();
+            brokerage.PublishOrderEvent(new OrderEvent(order, _algorithm.UtcTime, OrderFee.Zero) { Status = OrderStatus.Submitted });
+            Assert.AreEqual(1, _algorithm.DebugMessages.Count(message => message.Contains("OnOrderEvent")));
+
+            // the warning was sent, later slow handler runs are neither measured nor reported again
+            brokerage.PublishOrderEvent(new OrderEvent(order, _algorithm.UtcTime, OrderFee.Zero) { Status = OrderStatus.PartiallyFilled, FillQuantity = 1, FillPrice = price });
+            Assert.AreEqual(1, _algorithm.DebugMessages.Count(message => message.Contains("OnOrderEvent")));
+        }
+
+        [Test]
+        public void BrokerageOrderEventsCarryTheOrderTypeAndTag()
+        {
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            using var brokerage = new NoSubmitTestBrokerage(_algorithm);
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+
+            var security = _algorithm.Securities[_symbol];
+            var price = 1.12m;
+            security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
+            var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "entry");
+            _algorithm.Transactions.SetOrderProcessor(_transactionHandler);
+            _transactionHandler.Process(orderRequest);
+            _transactionHandler.PumpPendingRequests();
+
+            // brokerages building events from the order id alone do not know the order type or tag
+            var order = _algorithm.Transactions.GetOpenOrders().Single();
+            brokerage.PublishOrderEvent(new OrderEvent(order.Id, order.Symbol, _algorithm.UtcTime, OrderStatus.Submitted,
+                order.Direction, 0, 0, OrderFee.Zero, "Brokerage message"));
+
+            var orderEvent = _algorithm.OrderEvents.Single(orderEvent => orderEvent.Status == OrderStatus.Submitted);
+            Assert.AreEqual(OrderType.Limit, orderEvent.OrderType);
+            Assert.AreEqual(order.Type, orderEvent.OrderType);
+            Assert.IsNull(orderEvent.GroupId);
+            Assert.AreEqual("entry", orderEvent.Tag);
+            Assert.AreEqual("Brokerage message", orderEvent.Message);
+
+            // events after a tag update carry the new tag
+            _transactionHandler.Process(new UpdateOrderRequest(DateTime.Now, order.Id, new UpdateOrderFields { Tag = "exit" }));
+            _transactionHandler.PumpPendingRequests();
+            brokerage.PublishOrderEvent(new OrderEvent(order.Id, order.Symbol, _algorithm.UtcTime, OrderStatus.Filled,
+                order.Direction, 1.11m, 1000, OrderFee.Zero));
+
+            orderEvent = _algorithm.OrderEvents.Single(orderEvent => orderEvent.Status == OrderStatus.Filled);
+            Assert.AreEqual("exit", orderEvent.Tag);
+        }
+
+        [Test]
+        public void BrokerageOrderEventsCarryTheGroupId()
+        {
+            var algorithm = new TestAlgorithm { HistoryProvider = new EmptyHistoryProvider() };
+            algorithm.SubscriptionManager.SetDataManager(new DataManagerStub(algorithm));
+            algorithm.SetBrokerageModel(BrokerageName.Default);
+            algorithm.SetCash(1000000);
+            var index = algorithm.AddIndex("SPX").Symbol;
+            var option = Symbol.CreateOption(index, Market.USA, OptionStyle.European, OptionRight.Put, 300m, new DateTime(2024, 05, 16));
+            algorithm.AddIndexOptionContract(option);
+            algorithm.SetFinishedWarmingUp();
+
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            using var brokerage = new NoSubmitTestBrokerage(algorithm);
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
+
+            var dateTime = new DateTime(2024, 05, 14, 12, 0, 0);
+            var groupOrderManager = new GroupOrderManager(1, 2, 10);
+            foreach (var (symbol, price) in new[] { (index, 1.12m), (option, 330.12m) })
+            {
+                var security = algorithm.Securities[symbol];
+                security.SetMarketPrice(new Tick(dateTime, symbol, price, price, price));
+                algorithm.Transactions.AddOrder(new SubmitOrderRequest(OrderType.ComboMarket, security.Type, symbol, 10, 0, 0, dateTime, "",
+                    groupOrderManager: groupOrderManager));
+            }
+            _transactionHandler.PumpPendingRequests();
+
+            var order = algorithm.Transactions.GetOpenOrders().Single(openOrder => openOrder.Symbol == option);
+            Assert.AreEqual(1, order.GroupOrderManager.Id);
+
+            // brokerages building events from the order id alone do not know the order group
+            brokerage.PublishOrderEvent(new OrderEvent(order.Id, order.Symbol, algorithm.UtcTime, OrderStatus.PartiallyFilled,
+                order.Direction, 330.12m, 1, OrderFee.Zero));
+
+            var orderEvent = algorithm.OrderEvents.Single(orderEvent => orderEvent.Status == OrderStatus.PartiallyFilled);
+            Assert.AreEqual(OrderType.ComboMarket, orderEvent.OrderType);
+            Assert.AreEqual(order.GroupOrderManager.Id, orderEvent.GroupId);
+        }
+
+        [Test]
         public void CancelOrderRequestShouldFailForFilledOrder()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             var security = _algorithm.Securities[_symbol];
             var price = 1.12m;
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
 
             broker.Scan();
             Assert.AreEqual(orderTicket.Status, OrderStatus.Filled);
 
             var cancelRequest = new CancelOrderRequest(DateTime.Now, orderTicket.OrderId, "");
-            transactionHandler.Process(cancelRequest);
+            _transactionHandler.Process(cancelRequest);
             Assert.AreEqual(cancelRequest.Status, OrderRequestStatus.Error);
             Assert.IsTrue(cancelRequest.Response.IsError);
             Assert.AreEqual(cancelRequest.Response.ErrorCode, OrderResponseErrorCode.InvalidOrderStatus);
@@ -1247,40 +1583,40 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void SyncFailedCancelOrderRequestShouldUpdateOrderStatusCorrectly()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new TestBroker(_algorithm, false);
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             var security = _algorithm.Securities[_symbol];
             var price = 1.12m;
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
 
             var cancelRequest = new CancelOrderRequest(DateTime.Now, orderTicket.OrderId, "");
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 0);
-            transactionHandler.Process(cancelRequest);
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 1);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 0);
+            _transactionHandler.Process(cancelRequest);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 1);
             Assert.AreEqual(cancelRequest.Status, OrderRequestStatus.Processing);
             Assert.IsTrue(cancelRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.CancelPending);
 
-            transactionHandler.HandleOrderRequest(cancelRequest);
+            _transactionHandler.HandleOrderRequest(cancelRequest);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
             Assert.AreEqual(cancelRequest.Status, OrderRequestStatus.Error);
             Assert.IsTrue(cancelRequest.Response.IsProcessed);
             Assert.IsTrue(cancelRequest.Response.IsError);
             Assert.IsTrue(cancelRequest.Response.ErrorMessage.Contains("Brokerage failed to cancel order"));
 
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 0);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 0);
             Assert.AreEqual(_algorithm.OrderEvents.Count, 2);
             Assert.AreEqual(_algorithm.OrderEvents.Count(orderEvent => orderEvent.Status == OrderStatus.CancelPending), 1);
             Assert.AreEqual(_algorithm.OrderEvents.Count(orderEvent => orderEvent.Status == OrderStatus.Submitted), 1);
@@ -1290,42 +1626,42 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void AsyncFailedCancelOrderRequestShouldUpdateOrderStatusCorrectly()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new TestBroker(_algorithm, true);
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             var security = _algorithm.Securities[_symbol];
             var price = 1.12m;
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
 
             var cancelRequest = new CancelOrderRequest(DateTime.Now, orderTicket.OrderId, "");
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 0);
-            transactionHandler.Process(cancelRequest);
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 1);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 0);
+            _transactionHandler.Process(cancelRequest);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 1);
             Assert.AreEqual(cancelRequest.Status, OrderRequestStatus.Processing);
             Assert.IsTrue(cancelRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.CancelPending);
 
-            transactionHandler.HandleOrderRequest(cancelRequest);
+            _transactionHandler.HandleOrderRequest(cancelRequest);
             Assert.AreEqual(orderTicket.Status, OrderStatus.CancelPending);
             Assert.AreEqual(cancelRequest.Status, OrderRequestStatus.Processed);
             Assert.IsTrue(cancelRequest.Response.IsProcessed);
             Assert.IsFalse(cancelRequest.Response.IsError);
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 1);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 1);
 
             broker.Scan();
             Assert.AreEqual(orderTicket.Status, OrderStatus.Filled);
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 0);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 0);
 
             Assert.AreEqual(_algorithm.OrderEvents.Count, 3);
             Assert.AreEqual(_algorithm.OrderEvents.Count(orderEvent => orderEvent.Status == OrderStatus.CancelPending), 1);
@@ -1337,28 +1673,28 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void AsyncFailedCancelOrderRequestShouldUpdateOrderStatusCorrectlyWithIntermediateUpdate()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new TestBroker(_algorithm, true);
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             var security = _algorithm.Securities[_symbol];
             var price = 1.12m;
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
 
             var cancelRequest = new CancelOrderRequest(DateTime.Now, orderTicket.OrderId, "");
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 0);
-            transactionHandler.Process(cancelRequest);
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 1);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 0);
+            _transactionHandler.Process(cancelRequest);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 1);
             Assert.AreEqual(cancelRequest.Status, OrderRequestStatus.Processing);
             Assert.IsTrue(cancelRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.CancelPending);
@@ -1366,8 +1702,8 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             broker.Scan();
             Assert.AreEqual(orderTicket.Status, OrderStatus.Filled);
 
-            transactionHandler.HandleOrderRequest(cancelRequest);
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 0);
+            _transactionHandler.HandleOrderRequest(cancelRequest);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 0);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Filled);
             Assert.AreEqual(cancelRequest.Status, OrderRequestStatus.Error);
             Assert.IsTrue(cancelRequest.Response.IsProcessed);
@@ -1384,28 +1720,28 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void SyncFailedCancelOrderRequestShouldUpdateOrderStatusCorrectlyWithIntermediateUpdate()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new TestBroker(_algorithm, false);
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             var security = _algorithm.Securities[_symbol];
             var price = 1.12m;
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
 
             var cancelRequest = new CancelOrderRequest(DateTime.Now, orderTicket.OrderId, "");
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 0);
-            transactionHandler.Process(cancelRequest);
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 1);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 0);
+            _transactionHandler.Process(cancelRequest);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 1);
             Assert.AreEqual(cancelRequest.Status, OrderRequestStatus.Processing);
             Assert.IsTrue(cancelRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.CancelPending);
@@ -1413,8 +1749,8 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             broker.Scan();
             Assert.AreEqual(orderTicket.Status, OrderStatus.Filled);
 
-            transactionHandler.HandleOrderRequest(cancelRequest);
-            Assert.AreEqual(transactionHandler.CancelPendingOrdersSize, 0);
+            _transactionHandler.HandleOrderRequest(cancelRequest);
+            Assert.AreEqual(_transactionHandler.CancelPendingOrdersSize, 0);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Filled);
             Assert.AreEqual(cancelRequest.Status, OrderRequestStatus.Error);
             Assert.IsTrue(cancelRequest.Response.IsProcessed);
@@ -1431,12 +1767,12 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void UpdateOrderRequestShouldFailForInvalidOrderId()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             var updateRequest = new UpdateOrderRequest(DateTime.Now, -10, new UpdateOrderFields());
-            transactionHandler.Process(updateRequest);
+            _transactionHandler.Process(updateRequest);
             Assert.AreEqual(updateRequest.Status, OrderRequestStatus.Error);
             Assert.IsTrue(updateRequest.Response.IsError);
 
@@ -1447,9 +1783,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void GetOpenOrdersWorksForSubmittedFilledStatus()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
@@ -1457,32 +1793,32 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
-            Assert.AreEqual(transactionHandler.GetOpenOrders().Count, 0);
+            Assert.AreEqual(_transactionHandler.GetOpenOrders().Count, 0);
 
             // Submit and process a limit order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Submitted);
-            var openOrders = transactionHandler.GetOpenOrders();
+            var openOrders = _transactionHandler.GetOpenOrders();
             Assert.AreEqual(openOrders.Count, 1);
             Assert.AreEqual(openOrders[0].Id, orderTicket.OrderId);
             broker.Scan();
             Assert.AreEqual(orderTicket.Status, OrderStatus.Filled);
-            Assert.AreEqual(transactionHandler.GetOpenOrders().Count, 0);
+            Assert.AreEqual(_transactionHandler.GetOpenOrders().Count, 0);
         }
 
         [Test]
         public void GetOpenOrdersWorksForCancelPendingCanceledStatus()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Creates a limit order
             var security = _algorithm.Securities[_symbol];
@@ -1490,55 +1826,55 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Limit, security.Type, security.Symbol, 1000, 0, 1.11m, DateTime.Now, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
-            Assert.AreEqual(transactionHandler.GetOpenOrders().Count, 0);
+            Assert.AreEqual(_transactionHandler.GetOpenOrders().Count, 0);
             // Submit and process a limit order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.Submitted);
-            var openOrders = transactionHandler.GetOpenOrders();
+            var openOrders = _transactionHandler.GetOpenOrders();
             Assert.AreEqual(openOrders.Count, 1);
             Assert.AreEqual(openOrders[0].Id, orderTicket.OrderId);
 
             // Cancel the order
             var cancelRequest = new CancelOrderRequest(DateTime.Now, orderTicket.OrderId, "");
-            transactionHandler.Process(cancelRequest);
+            _transactionHandler.Process(cancelRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.CancelPending);
-            openOrders = transactionHandler.GetOpenOrders();
+            openOrders = _transactionHandler.GetOpenOrders();
             Assert.AreEqual(openOrders.Count, 1);
             Assert.AreEqual(openOrders[0].Id, orderTicket.OrderId);
 
-            transactionHandler.HandleOrderRequest(cancelRequest);
+            _transactionHandler.HandleOrderRequest(cancelRequest);
             Assert.IsTrue(orderTicket.Status == OrderStatus.Canceled);
-            Assert.AreEqual(transactionHandler.GetOpenOrders().Count, 0);
+            Assert.AreEqual(_transactionHandler.GetOpenOrders().Count, 0);
         }
 
         [Test]
         public void ProcessSynchronousEventsShouldPerformCashSyncOnce()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new TestBrokerage();
 
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
             _algorithm.SetLiveMode(true);
 
-            var lastSyncDateBefore = transactionHandler.GetLastSyncDate();
+            var lastSyncDateBefore = _transactionHandler.GetLastSyncDate();
 
             // Advance current time UTC so cash sync is performed
-            transactionHandler.TestCurrentTimeUtc = transactionHandler.TestCurrentTimeUtc.AddDays(2);
+            _transactionHandler.TestCurrentTimeUtc = _transactionHandler.TestCurrentTimeUtc.AddDays(2);
 
-            transactionHandler.ProcessSynchronousEvents();
-            var lastSyncDateAfter = transactionHandler.GetLastSyncDate();
+            _transactionHandler.ProcessSynchronousEvents();
+            var lastSyncDateAfter = _transactionHandler.GetLastSyncDate();
 
             Assert.AreNotEqual(lastSyncDateAfter, lastSyncDateBefore);
 
-            transactionHandler.ProcessSynchronousEvents();
-            var lastSyncDateAfterAgain = transactionHandler.GetLastSyncDate();
+            _transactionHandler.ProcessSynchronousEvents();
+            var lastSyncDateAfterAgain = _transactionHandler.GetLastSyncDate();
             Assert.AreEqual(lastSyncDateAfter, lastSyncDateAfterAgain);
 
             Assert.AreEqual(1, brokerage.GetCashBalanceCallCount);
@@ -1548,28 +1884,28 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void OrderFillShouldTriggerRePerformingCashSync()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new TestBrokerage();
 
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
             _algorithm.SetLiveMode(true);
 
-            var lastSyncDateBefore = transactionHandler.GetLastSyncDate();
+            var lastSyncDateBefore = _transactionHandler.GetLastSyncDate();
 
             // Advance current time UTC so cash sync is performed
-            transactionHandler.TestCurrentTimeUtc = transactionHandler.TestCurrentTimeUtc.AddDays(2);
+            _transactionHandler.TestCurrentTimeUtc = _transactionHandler.TestCurrentTimeUtc.AddDays(2);
 
             // update last fill time
-            transactionHandler.TestTimeSinceLastFill = TimeSpan.FromSeconds(15);
+            _transactionHandler.TestTimeSinceLastFill = TimeSpan.FromSeconds(15);
 
-            transactionHandler.ProcessSynchronousEvents();
-            var lastSyncDateAfter = transactionHandler.GetLastSyncDate();
+            _transactionHandler.ProcessSynchronousEvents();
+            var lastSyncDateAfter = _transactionHandler.GetLastSyncDate();
 
             // cash sync happened
             Assert.AreNotEqual(lastSyncDateAfter, lastSyncDateBefore);
 
             var count = 0;
-            while (!brokerage.ShouldPerformCashSync(transactionHandler.TestCurrentTimeUtc))
+            while (!brokerage.ShouldPerformCashSync(_transactionHandler.TestCurrentTimeUtc))
             {
                 count++;
                 if (count > 40)
@@ -1579,7 +1915,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
                 // delayed task should take ~10 seconds to set the perform cash sync flag up, due to TimeSinceLastFill
                 Thread.Sleep(1000);
             }
-            transactionHandler.ProcessSynchronousEvents();
+            _transactionHandler.ProcessSynchronousEvents();
 
             Assert.AreEqual(2, brokerage.GetCashBalanceCallCount);
         }
@@ -1588,22 +1924,22 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void ProcessSynchronousEventsShouldPerformCashSyncOnlyAtExpectedTime()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new TestBrokerage();
 
             // This is 2 am New York
-            transactionHandler.TestCurrentTimeUtc = new DateTime(1, 1, 1, 7, 0, 0);
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(1, 1, 1, 7, 0, 0);
 
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
             _algorithm.SetLiveMode(true);
 
-            var lastSyncDateBefore = transactionHandler.GetLastSyncDate();
+            var lastSyncDateBefore = _transactionHandler.GetLastSyncDate();
 
             // Advance current time UTC
-            transactionHandler.TestCurrentTimeUtc = transactionHandler.TestCurrentTimeUtc.AddDays(2);
+            _transactionHandler.TestCurrentTimeUtc = _transactionHandler.TestCurrentTimeUtc.AddDays(2);
 
-            transactionHandler.ProcessSynchronousEvents();
-            var lastSyncDateAfter = transactionHandler.GetLastSyncDate();
+            _transactionHandler.ProcessSynchronousEvents();
+            var lastSyncDateAfter = _transactionHandler.GetLastSyncDate();
 
             Assert.AreEqual(lastSyncDateAfter, lastSyncDateBefore);
 
@@ -1617,7 +1953,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             {
                 CallBase = true
             };
-            var cashBalance = mock.Setup(m => m.GetCashBalance()).Returns(new List<CashAmount>());
+            mock.Setup(m => m.GetCashBalance()).Returns(new List<CashAmount>());
             mock.Setup(m => m.IsConnected).Returns(true);
             mock.Setup(m => m.ShouldPerformCashSync(It.IsAny<DateTime>())).Returns(true);
 
@@ -1632,14 +1968,14 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             algorithm.SetLiveMode(true);
             algorithm.SetFinishedWarmingUp();
 
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             var resultHandler = new TestResultHandler();
-            transactionHandler.Initialize(algorithm, brokerage, resultHandler);
+            _transactionHandler.Initialize(algorithm, brokerage, resultHandler);
 
             // Advance current time UTC so cash sync is performed
-            transactionHandler.TestCurrentTimeUtc = transactionHandler.TestCurrentTimeUtc.AddDays(2);
+            _transactionHandler.TestCurrentTimeUtc = _transactionHandler.TestCurrentTimeUtc.AddDays(2);
 
-            transactionHandler.ProcessSynchronousEvents();
+            _transactionHandler.ProcessSynchronousEvents();
 
             resultHandler.Exit();
 
@@ -1680,18 +2016,18 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             algorithm.SetLiveMode(true);
             algorithm.SetFinishedWarmingUp();
 
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             var resultHandler = new TestResultHandler();
-            transactionHandler.Initialize(algorithm, brokerage, resultHandler);
+            _transactionHandler.Initialize(algorithm, brokerage, resultHandler);
 
             // Advance current time UTC so cash sync is performed
-            transactionHandler.TestCurrentTimeUtc = transactionHandler.TestCurrentTimeUtc.AddDays(2);
+            _transactionHandler.TestCurrentTimeUtc = _transactionHandler.TestCurrentTimeUtc.AddDays(2);
 
             try
             {
                 while (true)
                 {
-                    transactionHandler.ProcessSynchronousEvents();
+                    _transactionHandler.ProcessSynchronousEvents();
 
                     Assert.IsFalse(brokerage.IsConnected);
 
@@ -1723,16 +2059,23 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             // lets wait until the transactionHandler starts running
             Thread.Sleep(250);
 
-            algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            try
+            {
+                algorithm.Transactions.SetOrderProcessor(transactionHandler);
 
-            var ticket = algorithm.LimitOrder(security.Symbol, 1, 100);
+                var ticket = algorithm.LimitOrder(security.Symbol, 1, 100);
 
-            var openOrders = algorithm.Transactions.GetOpenOrders();
+                var openOrders = algorithm.Transactions.GetOpenOrders();
 
-            transactionHandler.Exit();
+                transactionHandler.Exit();
 
-            Assert.AreEqual(1, openOrders.Count);
-            Assert.IsTrue(ticket.HasOrder);
+                Assert.AreEqual(1, openOrders.Count);
+                Assert.IsTrue(ticket.HasOrder);
+            }
+            finally
+            {
+                transactionHandler.Exit();
+            }
         }
 
         [Test, Parallelizable(ParallelScope.None)]
@@ -1756,26 +2099,241 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void InvalidOrderEventDueToNonShortableAsset()
         {
             // Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var broker = new TestBroker(_algorithm, false);
             _algorithm.SetBrokerageModel(new TestShortableBrokerageModel());
-            transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, broker, new BacktestingResultHandler());
 
             var security = _algorithm.Securities[_symbol];
             var price = 1.12m;
             security.SetMarketPrice(new Tick(DateTime.Now, security.Symbol, price, price, price));
             var orderRequest = new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, -1000, 0, 1.11m, DateTime.UtcNow, "");
 
-            // Mock the the order processor
+            // Mock the order processor
             var orderProcessorMock = new Mock<IOrderProcessor>();
             orderProcessorMock.Setup(m => m.GetOrderTicket(It.IsAny<int>())).Returns(new OrderTicket(_algorithm.Transactions, orderRequest));
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.AreEqual(orderTicket.Status, OrderStatus.Invalid);
             Assert.AreEqual(_algorithm.OrderEvents.Count, 1);
             Assert.AreEqual(_algorithm.OrderEvents.Count(orderEvent => orderEvent.Status == OrderStatus.Invalid), 1);
+        }
+
+        [TestCase(false, 7, OptionRight.Put, 450, 460, 7, 100, Description = "Long Put -> OTM, backtest mode leaves it to the delisting")]
+        [TestCase(true, 7, OptionRight.Put, 450, 460, 0, 100, Description = "Long Put -> OTM, expired worthless")]
+        [TestCase(true, -1, OptionRight.Call, 450, 455, 0, 0, Description = "Short Call -> ITM, assigned, gives the shares")]
+        [TestCase(true, -1, OptionRight.Put, 455, 450, 0, 200, Description = "Short Put -> ITM, assigned, gets the shares")]
+        [TestCase(true, 1, OptionRight.Call, 450, 455, 0, 200, Description = "Long Call -> ITM, exercised, gets the shares")]
+        [TestCase(true, 1, OptionRight.Put, 455, 450, 0, 0, Description = "Long Put -> ITM, exercised, gives the shares")]
+        public void ProcessSynchronousEventsClearsExpiredOptionHoldingsOnlyInLiveMode(
+            bool liveMode,
+            int optionPosition,
+            OptionRight optionRight,
+            decimal strikePrice,
+            decimal underlyingPrice,
+            int expectedOptionPosition,
+            int expectedUnderlyingPosition
+            )
+        {
+            // Arrange: a SPY option held past its expiry, with 100 shares of the underlying
+            var algorithm = new TestAlgorithm();
+            var equity = algorithm.AddEquity("SPY");
+            var optionSymbol = Symbol.CreateOption(equity.Symbol, equity.Symbol.ID.Market, OptionStyle.American, optionRight, strikePrice, new DateTime(2021, 9, 8));
+            var option = algorithm.AddOptionContract(optionSymbol);
+            algorithm.Portfolio[equity.Symbol].SetHoldings(underlyingPrice, 100);
+            algorithm.Portfolio[option.Symbol].SetHoldings(0.01m, optionPosition);
+            equity.SetMarketPrice(new Tick { Value = underlyingPrice });
+            algorithm.SetLiveMode(liveMode);
+
+            using var brokerage = new NoSubmitTestBrokerage(algorithm);
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
+
+            // 8 AM ET the day after expiry, inside the daily cash sync window
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 9, 12, 0, 0);
+
+            // Act: two daily passes, the second must find nothing to book
+            _transactionHandler.ProcessSynchronousEvents();
+            _transactionHandler.TestCurrentTimeUtc = _transactionHandler.TestCurrentTimeUtc.AddDays(1);
+            _transactionHandler.ProcessSynchronousEvents();
+            _transactionHandler.Exit();
+
+            // Assert
+            Assert.That(algorithm.Transactions.GetOrderTickets().Count(), Is.EqualTo(liveMode ? 1 : 0));
+            Assert.That(algorithm.Portfolio[optionSymbol].Quantity, Is.EqualTo(expectedOptionPosition));
+            Assert.That(algorithm.Portfolio[equity.Symbol].Quantity, Is.EqualTo(expectedUnderlyingPosition));
+        }
+
+        [TestCase(-7, 0, 0, -600, Description = "Short Call -> ITM, assigned early in full, not listed at the brokerage, gives the shares")]
+        [TestCase(-7, -3, -3, -300, Description = "Short Call -> ITM, assigned early in part, gives the shares")]
+        [TestCase(-7, -7, -7, 100, Description = "Short Call -> ITM, same position at the brokerage, nothing booked")]
+        public void ProcessSynchronousEventsBooksEarlyAssignmentFromBrokerageHoldings(
+            int optionPosition,
+            int brokeragePosition,
+            int expectedOptionPosition,
+            int expectedUnderlyingPosition
+            )
+        {
+            // Arrange: a short SPY call, ITM before its expiry, with 100 shares of the underlying, in live mode
+            var algorithm = new TestAlgorithm();
+            var equity = algorithm.AddEquity("SPY");
+            var optionSymbol = Symbol.CreateOption(equity.Symbol, equity.Symbol.ID.Market, OptionStyle.American, OptionRight.Call, 450m, new DateTime(2021, 9, 10));
+            var option = algorithm.AddOptionContract(optionSymbol);
+            algorithm.Portfolio[equity.Symbol].SetHoldings(455m, 100);
+            algorithm.Portfolio[option.Symbol].SetHoldings(0.01m, optionPosition);
+            equity.SetMarketPrice(new Tick { Value = 455m });
+            algorithm.SetLiveMode(true);
+
+            using var brokerage = new NoSubmitTestBrokerage(algorithm);
+            // a brokerage does not list a position it no longer holds, so 0 means the contract is missing
+            brokerage.AccountHoldings = new List<Holding> { new Holding { Symbol = equity.Symbol, Quantity = 100 } };
+            if (brokeragePosition != 0)
+            {
+                brokerage.AccountHoldings.Add(new Holding { Symbol = optionSymbol, Quantity = brokeragePosition });
+            }
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
+
+            // 8 AM ET the day before expiry, inside the daily cash sync window
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 9, 12, 0, 0);
+
+            // Act: two daily passes, the second must find nothing to book
+            _transactionHandler.ProcessSynchronousEvents();
+            _transactionHandler.TestCurrentTimeUtc = _transactionHandler.TestCurrentTimeUtc.AddDays(1);
+            _transactionHandler.ProcessSynchronousEvents();
+            _transactionHandler.Exit();
+
+            // Assert
+            Assert.That(algorithm.Transactions.GetOrderTickets().Count(), Is.EqualTo(brokeragePosition == optionPosition ? 0 : 1));
+            Assert.That(algorithm.Portfolio[optionSymbol].Quantity, Is.EqualTo(expectedOptionPosition));
+            Assert.That(algorithm.Portfolio[equity.Symbol].Quantity, Is.EqualTo(expectedUnderlyingPosition));
+        }
+
+        [TestCase(true, -7, false, 1, 0, -600, Description = "Short Call -> ITM, no underlying price after a restart, seeded from history, assigned in full")]
+        [TestCase(false, -7, false, 0, -7, 100, Description = "Short Call -> ITM, no underlying price and no history, not synced")]
+        [TestCase(true, 1, true, 1, 0, 200, Description = "Long Call -> ITM, expired, no underlying price after a restart, seeded from history, exercised, gets the shares")]
+        public void ProcessSynchronousEventsSeedsUnderlyingPriceFromHistoryWhenMissing(
+            bool historyHasPrice,
+            int optionPosition,
+            bool expired,
+            int expectedTickets,
+            int expectedOptionPosition,
+            int expectedUnderlyingPosition
+            )
+        {
+            // Arrange: a SPY call loaded after a night restart, the underlying has no price yet
+            var algorithm = new TestAlgorithm
+            {
+                HistoryProvider = historyHasPrice ? new LastPriceHistoryProvider(455m) : new EmptyHistoryProvider()
+            };
+            var equity = algorithm.AddEquity("SPY");
+            // the contract expired the day before the pass, or expires the day after
+            var expiry = expired ? new DateTime(2021, 9, 8) : new DateTime(2021, 9, 10);
+            var optionSymbol = Symbol.CreateOption(equity.Symbol, equity.Symbol.ID.Market, OptionStyle.American, OptionRight.Call, 450m, expiry);
+            var option = algorithm.AddOptionContract(optionSymbol);
+            algorithm.Portfolio[equity.Symbol].SetHoldings(455m, 100);
+            algorithm.Portfolio[option.Symbol].SetHoldings(0.01m, optionPosition);
+            algorithm.SetLiveMode(true);
+
+            using var brokerage = new NoSubmitTestBrokerage(algorithm);
+            // the brokerage no longer lists the contract
+            brokerage.AccountHoldings = new List<Holding> { new Holding { Symbol = equity.Symbol, Quantity = 100 } };
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
+
+            // 8 AM ET on 2021-09-09, inside the daily cash sync window
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 9, 12, 0, 0);
+
+            // Act
+            _transactionHandler.ProcessSynchronousEvents();
+            _transactionHandler.Exit();
+
+            // Assert
+            Assert.That(algorithm.Transactions.GetOrderTickets().Count(), Is.EqualTo(expectedTickets));
+            Assert.That(algorithm.Portfolio[optionSymbol].Quantity, Is.EqualTo(expectedOptionPosition));
+            Assert.That(algorithm.Portfolio[equity.Symbol].Quantity, Is.EqualTo(expectedUnderlyingPosition));
+        }
+
+        [TestCase(1, Description = "Long Call -> ITM, expired, the holdings read fails on the first day, booked on the second day")]
+        [TestCase(2, Description = "Long Call -> ITM, expired, the holdings read fails on two days, booked on the third day")]
+        public void ProcessSynchronousEventsSkipsTheOptionHoldingsSyncForTheDayWhenTheBrokerageReadFails(int failedReads)
+        {
+            // Arrange: an expired long SPY call, ITM, with 100 shares of the underlying, in live mode
+            var algorithm = new TestAlgorithm();
+            var equity = algorithm.AddEquity("SPY");
+            var optionSymbol = Symbol.CreateOption(equity.Symbol, equity.Symbol.ID.Market, OptionStyle.American, OptionRight.Call, 450m, new DateTime(2021, 9, 8));
+            var option = algorithm.AddOptionContract(optionSymbol);
+            algorithm.Portfolio[equity.Symbol].SetHoldings(455m, 100);
+            algorithm.Portfolio[option.Symbol].SetHoldings(0.01m, 1);
+            equity.SetMarketPrice(new Tick { Value = 455m });
+            algorithm.SetLiveMode(true);
+
+            using var brokerage = new NoSubmitTestBrokerage(algorithm) { AccountHoldingsFailures = failedReads };
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
+
+            // Act: two passes a day at 8 AM ET, from the day after expiry; a failed read leaves the contract for the next day
+            for (var day = 0; day <= failedReads; day++)
+            {
+                _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 9, 12, 0, 0).AddDays(day);
+                _transactionHandler.ProcessSynchronousEvents();
+                _transactionHandler.ProcessSynchronousEvents();
+                if (day < failedReads)
+                {
+                    Assert.That(algorithm.Transactions.GetOrderTickets().Count(), Is.EqualTo(0));
+                }
+            }
+            _transactionHandler.Exit();
+
+            // Assert
+            Assert.That(algorithm.Transactions.GetOrderTickets().Count(), Is.EqualTo(1));
+            Assert.That(algorithm.Portfolio[optionSymbol].Quantity, Is.EqualTo(0));
+            Assert.That(algorithm.Portfolio[equity.Symbol].Quantity, Is.EqualTo(200));
+        }
+
+        [TestCase(true, 1, 0, -600, Description = "Short Call -> ITM, not listed at the brokerage, the sync books the assignment")]
+        [TestCase(false, 0, -7, 100, Description = "Short Call -> ITM, not listed at the brokerage, the brokerage reports option position changes itself, nothing booked")]
+        public void ProcessSynchronousEventsSyncsTheOptionHoldingsOnlyWhenTheBrokerageEnablesIt(
+            bool holdingsSyncEnabled,
+            int expectedTickets,
+            int expectedOptionPosition,
+            int expectedUnderlyingPosition
+            )
+        {
+            // Arrange: a short SPY call, ITM before its expiry, with 100 shares of the underlying, in live mode
+            var algorithm = new TestAlgorithm();
+            var equity = algorithm.AddEquity("SPY");
+            var optionSymbol = Symbol.CreateOption(equity.Symbol, equity.Symbol.ID.Market, OptionStyle.American, OptionRight.Call, 450m, new DateTime(2021, 9, 10));
+            var option = algorithm.AddOptionContract(optionSymbol);
+            algorithm.Portfolio[equity.Symbol].SetHoldings(455m, 100);
+            algorithm.Portfolio[option.Symbol].SetHoldings(0.01m, -7);
+            equity.SetMarketPrice(new Tick { Value = 455m });
+            algorithm.SetLiveMode(true);
+
+            using var brokerage = new NoSubmitTestBrokerage(algorithm, holdingsSyncEnabled);
+            // the brokerage does not list the contract, as a stale holdings read does after a reconnect
+            brokerage.AccountHoldings = new List<Holding> { new Holding { Symbol = equity.Symbol, Quantity = 100 } };
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
+
+            // 8 AM ET on 2021-09-09, inside the daily cash sync window
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 9, 12, 0, 0);
+
+            // Act
+            _transactionHandler.ProcessSynchronousEvents();
+            _transactionHandler.Exit();
+
+            // Assert
+            Assert.That(algorithm.Transactions.GetOrderTickets().Count(), Is.EqualTo(expectedTickets));
+            Assert.That(algorithm.Portfolio[optionSymbol].Quantity, Is.EqualTo(expectedOptionPosition));
+            Assert.That(algorithm.Portfolio[equity.Symbol].Quantity, Is.EqualTo(expectedUnderlyingPosition));
         }
 
         // Short Call --> OTM (expired worthless)
@@ -1818,15 +2376,15 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             equity.SetMarketPrice(new Tick { Value = underlyingPrice });
 
             using var brokerage = new NoSubmitTestBrokerage(algorithm);
-            var transactionHandler = new TestBrokerageTransactionHandler();
-            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
-            algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
             // 9 PM ET
-            transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 9, 1, 0, 0);
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 9, 1, 0, 0);
 
             var parameters = new object[] { new OptionNotificationEventArgs(optionSymbol, 0) };
-            _handleOptionNotification.Invoke(transactionHandler, parameters);
+            _handleOptionNotification.Invoke(_transactionHandler, parameters);
 
             var tickets = algorithm.Transactions.GetOrderTickets().ToList();
             Assert.AreEqual(1, tickets.Count);
@@ -1844,8 +2402,8 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(expectedOptionPosition, algorithm.Portfolio[optionSymbol].Quantity);
 
             // let's push the same event again
-            _handleOptionNotification.Invoke(transactionHandler, parameters);
-            transactionHandler.Exit();
+            _handleOptionNotification.Invoke(_transactionHandler, parameters);
+            _transactionHandler.Exit();
 
             // we should not see any new orders or events come through
             tickets = algorithm.Transactions.GetOrderTickets().ToList();
@@ -1884,26 +2442,26 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             equity.SetMarketPrice(new Tick { Value = underlyingPrice });
 
             using var brokerage = new NoSubmitTestBrokerage(algorithm);
-            var transactionHandler = new TestBrokerageTransactionHandler();
-            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
-            algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
             // 10 AM ET
-            transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 8, 14, 0, 0);
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 8, 14, 0, 0);
 
             // Creates an exercise order
             var exerciseQuantity = initialOptionPosition - expectedOptionPosition;
-            var orderRequest = new SubmitOrderRequest(OrderType.OptionExercise, option.Type, option.Symbol, -exerciseQuantity, 0, 0, transactionHandler.TestCurrentTimeUtc, "");
+            var orderRequest = new SubmitOrderRequest(OrderType.OptionExercise, option.Type, option.Symbol, -exerciseQuantity, 0, 0, _transactionHandler.TestCurrentTimeUtc, "");
 
             // Submit and process the exercise order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.New);
 
             var parameters = new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) };
-            _handleOptionNotification.Invoke(transactionHandler, parameters);
+            _handleOptionNotification.Invoke(_transactionHandler, parameters);
 
             var tickets = algorithm.Transactions.GetOrderTickets().ToList();
             Assert.AreEqual(1, tickets.Count);
@@ -1918,8 +2476,8 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(expectedOptionPosition, algorithm.Portfolio[optionSymbol].Quantity);
 
             // let's push the same event again
-            _handleOptionNotification.Invoke(transactionHandler, parameters);
-            transactionHandler.Exit();
+            _handleOptionNotification.Invoke(_transactionHandler, parameters);
+            _transactionHandler.Exit();
 
             // we should not see any new orders or events come through
             tickets = algorithm.Transactions.GetOrderTickets().ToList();
@@ -1957,33 +2515,33 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             equity.SetMarketPrice(new Tick { Value = underlyingPrice });
 
             using var brokerage = new NoSubmitTestBrokerage(algorithm);
-            var transactionHandler = new TestBrokerageTransactionHandler();
-            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
-            algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
             // 10 AM ET
-            transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 8, 14, 0, 0);
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 8, 14, 0, 0);
 
             // Creates an exercise order
             var exerciseQuantity = initialOptionPosition - expectedOptionPosition;
-            var orderRequest = new SubmitOrderRequest(OrderType.OptionExercise, option.Type, option.Symbol, -exerciseQuantity, 0, 0, transactionHandler.TestCurrentTimeUtc, "");
+            var orderRequest = new SubmitOrderRequest(OrderType.OptionExercise, option.Type, option.Symbol, -exerciseQuantity, 0, 0, _transactionHandler.TestCurrentTimeUtc, "");
 
             // Submit and process the exercise order
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
             Assert.IsTrue(orderRequest.Response.IsProcessed);
             Assert.IsTrue(orderRequest.Response.IsSuccess);
             Assert.AreEqual(orderTicket.Status, OrderStatus.New);
 
             // Fill the exercise order
-            brokerage.PublishOrderEvent(new OrderEvent(orderTicket.OrderId, option.Symbol, transactionHandler.TestCurrentTimeUtc,
+            brokerage.PublishOrderEvent(new OrderEvent(orderTicket.OrderId, option.Symbol, _transactionHandler.TestCurrentTimeUtc,
                 OrderStatus.Filled, OrderDirection.Sell, 0, orderRequest.Quantity, OrderFee.Zero));
             Assert.IsTrue(orderTicket.Status.IsClosed());
 
             var tickets = algorithm.Transactions.GetOrderTickets().ToList();
             Assert.AreEqual(1, tickets.Count);
 
-            _handleOptionNotification.Invoke(transactionHandler, new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) });
+            _handleOptionNotification.Invoke(_transactionHandler, new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) });
 
             // assert nothing happens!
             tickets = algorithm.Transactions.GetOrderTickets().ToList();
@@ -2021,15 +2579,15 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             equity.SetMarketPrice(new Tick { Value = underlyingPrice });
 
             using var brokerage = new NoSubmitTestBrokerage(algorithm);
-            var transactionHandler = new TestBrokerageTransactionHandler();
-            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
-            algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
             // 10 AM ET
-            transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 8, 14, 0, 0);
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 8, 14, 0, 0);
 
             var parameters = new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) };
-            _handleOptionNotification.Invoke(transactionHandler, parameters);
+            _handleOptionNotification.Invoke(_transactionHandler, parameters);
 
             var tickets = algorithm.Transactions.GetOrderTickets().ToList();
             Assert.AreEqual(1, tickets.Count);
@@ -2043,8 +2601,8 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(expectedOptionPosition, algorithm.Portfolio[optionSymbol].Quantity);
 
             // let's push the same event again
-            _handleOptionNotification.Invoke(transactionHandler, parameters);
-            transactionHandler.Exit();
+            _handleOptionNotification.Invoke(_transactionHandler, parameters);
+            _transactionHandler.Exit();
 
             // we should not see any new orders or events come through
             tickets = algorithm.Transactions.GetOrderTickets().ToList();
@@ -2082,18 +2640,18 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             equity.SetMarketPrice(new Tick { Value = underlyingPrice });
 
             using var brokerage = new NoSubmitTestBrokerage(algorithm);
-            var transactionHandler = new TestBrokerageTransactionHandler();
-            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
-            algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
             // 10 AM ET
-            transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 8, 14, 0, 0);
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 8, 14, 0, 0);
 
             // Creates a market order
-            var orderTime = transactionHandler.TestCurrentTimeUtc.AddMinutes(-10);
+            var orderTime = _transactionHandler.TestCurrentTimeUtc.AddMinutes(-10);
             var orderRequest = new SubmitOrderRequest(OrderType.Market, option.Type, option.Symbol, 1, 0, 0, orderTime, "");
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             Assert.AreEqual(1, algorithm.Transactions.GetOrderTickets().Count());
 
@@ -2105,7 +2663,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(1, algorithm.Transactions.GetOrderTickets().Count());
 
             var parameters = new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) };
-            _handleOptionNotification.Invoke(transactionHandler, parameters);
+            _handleOptionNotification.Invoke(_transactionHandler, parameters);
 
             var tickets = algorithm.Transactions.GetOrderTickets().ToList();
             Assert.AreEqual(2, tickets.Count);
@@ -2158,39 +2716,39 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             equity.SetMarketPrice(new Tick { Value = underlyingPrice });
 
             using var brokerage = new NoSubmitTestBrokerage(algorithm);
-            var transactionHandler = new TestBrokerageTransactionHandler();
-            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
-            algorithm.Transactions.SetOrderProcessor(transactionHandler);
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            algorithm.Transactions.SetOrderProcessor(_transactionHandler);
 
             // 10 AM ET
-            transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 8, 14, 0, 0);
+            _transactionHandler.TestCurrentTimeUtc = new DateTime(2021, 9, 8, 14, 0, 0);
 
             // Creates a market order
-            var orderRequest = new SubmitOrderRequest(OrderType.Market, option.Type, option.Symbol, orderDirection == OrderDirection.Buy ? 1 : -1, 0, 0, transactionHandler.TestCurrentTimeUtc, "");
-            var orderTicket = transactionHandler.Process(orderRequest);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            var orderRequest = new SubmitOrderRequest(OrderType.Market, option.Type, option.Symbol, orderDirection == OrderDirection.Buy ? 1 : -1, 0, 0, _transactionHandler.TestCurrentTimeUtc, "");
+            var orderTicket = _transactionHandler.Process(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             Assert.AreEqual(1, algorithm.Transactions.GetOrderTickets().Count());
 
-            _handleOptionNotification.Invoke(transactionHandler, new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) });
+            _handleOptionNotification.Invoke(_transactionHandler, new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) });
 
             // we expect no difference because there is an open market order!
             Assert.AreEqual(1, algorithm.Transactions.GetOrderTickets().Count());
 
             // Fill the order
-            brokerage.PublishOrderEvent(new OrderEvent(orderTicket.OrderId, option.Symbol, transactionHandler.TestCurrentTimeUtc,
+            brokerage.PublishOrderEvent(new OrderEvent(orderTicket.OrderId, option.Symbol, _transactionHandler.TestCurrentTimeUtc,
                 OrderStatus.Filled, orderDirection, 10, orderRequest.Quantity, OrderFee.Zero));
             Assert.IsTrue(orderTicket.Status.IsClosed());
 
-            _handleOptionNotification.Invoke(transactionHandler, new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) });
+            _handleOptionNotification.Invoke(_transactionHandler, new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) });
 
             // we expect no difference because there is a closed market order!
             Assert.AreEqual(1, algorithm.Transactions.GetOrderTickets().Count());
 
             // Timeout the order effect
-            transactionHandler.TestCurrentTimeUtc = transactionHandler.TestCurrentTimeUtc.AddMinutes(1);
+            _transactionHandler.TestCurrentTimeUtc = _transactionHandler.TestCurrentTimeUtc.AddMinutes(1);
 
-            _handleOptionNotification.Invoke(transactionHandler, new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) });
+            _handleOptionNotification.Invoke(_transactionHandler, new object[] { new OptionNotificationEventArgs(optionSymbol, expectedOptionPosition) });
 
             // we expect difference because market order is old!
             Assert.AreEqual(2, algorithm.Transactions.GetOrderTickets().Count());
@@ -2207,9 +2765,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             _algorithm.SetLiveMode(liveMode);
 
             //Initializes the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new BacktestingBrokerage(_algorithm);
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Add the security
             var security = _algorithm.AddSecurity(SecurityType.Forex, "CADUSD", dataNormalizationMode: dataNormalizationMode);
@@ -2228,9 +2786,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             _algorithm.Transactions.SetOrderProcessor(orderProcessorMock.Object);
 
             // Act
-            var orderTicket = transactionHandler.Process(orderRequest);
+            var orderTicket = _transactionHandler.Process(orderRequest);
             Assert.AreEqual(OrderStatus.New, orderTicket.Status);
-            transactionHandler.HandleOrderRequest(orderRequest);
+            _transactionHandler.HandleOrderRequest(orderRequest);
 
             // Assert
             Assert.IsTrue(orderRequest.Response.IsProcessed);
@@ -2238,7 +2796,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.IsTrue(orderTicket.Status == OrderStatus.Submitted);
 
             var expectedNormalizationMode = liveMode ? DataNormalizationMode.Raw : dataNormalizationMode;
-            Assert.AreEqual(expectedNormalizationMode, transactionHandler.GetOrderById(orderTicket.OrderId).PriceAdjustmentMode);
+            Assert.AreEqual(expectedNormalizationMode, _transactionHandler.GetOrderById(orderTicket.OrderId).PriceAdjustmentMode);
         }
 
         [TestCaseSource(nameof(PriceAdjustmentModeTestCases))]
@@ -2248,9 +2806,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
 
             // The engine might fetch brokerage open orders before even initializing the transaction handler,
             // so let's not initialize it here to simulate that scenario
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new TestingBrokerage();
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             // Add the security
             var security = _algorithm.AddSecurity(SecurityType.Forex, "CADUSD", dataNormalizationMode: dataNormalizationMode);
@@ -2265,13 +2823,13 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             var order = Order.CreateOrder(orderRequest);
 
             // Act
-            transactionHandler.AddOpenOrder(order, _algorithm);
+            _transactionHandler.AddOpenOrder(order, _algorithm);
 
             // Assert
             Assert.Greater(order.Id, 0);
 
             var expectedNormalizationMode = liveMode ? DataNormalizationMode.Raw : dataNormalizationMode;
-            Assert.AreEqual(expectedNormalizationMode, transactionHandler.GetOrderById(order.Id).PriceAdjustmentMode);
+            Assert.AreEqual(expectedNormalizationMode, _transactionHandler.GetOrderById(order.Id).PriceAdjustmentMode);
         }
 
         private static TestCaseData[] BrokerageSideOrdersTestCases => new[]
@@ -2325,9 +2883,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         public void NewBrokerageOrdersAreFiltered(OrderType orderType, bool accepted)
         {
             //Initialize the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new TestingBrokerage();
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             _algorithm.SetBrokerageModel(new DefaultBrokerageModel());
             var brokerageMessageHandler = new TestBrokerageMessageHandler();
@@ -2339,16 +2897,16 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             Assert.AreEqual(orderType, order.Type);
             brokerage.OnNewBrokerageOrder(new NewBrokerageOrderNotificationEventArgs(order));
             Assert.AreEqual(accepted, brokerageMessageHandler.LastHandleOrderResult);
-            Assert.AreEqual(accepted ? 1 : 0, transactionHandler.OrdersCount);
+            Assert.AreEqual(accepted ? 1 : 0, _transactionHandler.OrdersCount);
         }
 
         [Test]
         public void UnrequestedSecuritiesAreAddedForNewBrokerageSideOrders()
         {
             //Initialize the transaction handler
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new TestingBrokerage();
-            transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(_algorithm, brokerage, new BacktestingResultHandler());
 
             _algorithm.SetBrokerageModel(new DefaultBrokerageModel());
             var brokerageMessageHandler = new TestBrokerageMessageHandler();
@@ -2360,7 +2918,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             var order = GetOrder(OrderType.Market, symbol);
             brokerage.OnNewBrokerageOrder(new NewBrokerageOrderNotificationEventArgs(order));
             Assert.IsTrue(brokerageMessageHandler.LastHandleOrderResult);
-            Assert.AreEqual(1, transactionHandler.OrdersCount);
+            Assert.AreEqual(1, _transactionHandler.OrdersCount);
 
             Assert.IsTrue(_algorithm.Securities.TryGetValue(symbol, out var security));
             Assert.AreEqual(symbol, security.Symbol);
@@ -2376,30 +2934,297 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             using var finishedEvent = new ManualResetEventSlim(false);
             var transactionHandler = new TestableConcurrentBrokerageTransactionHandler(expectedOrdersCount, finishedEvent);
             transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
-            algorithm.Transactions.SetOrderProcessor(transactionHandler);
 
-            var security = (Security)algorithm.AddEquity("SPY");
-            algorithm.SetFinishedWarmingUp();
-
-            // Set up security
-            var reference = new DateTime(2025, 07, 03, 10, 0, 0);
-            security.SetMarketPrice(new Tick(reference, security.Symbol, 300, 300));
-
-            // Creates the order
-            var orderRequests = Enumerable.Range(0, expectedOrdersCount).Select(_ => MakeOrderRequest(security, OrderType.Market, reference)).ToList();
-
-            // Act
-            for (var i = 0; i < orderRequests.Count; i++)
+            try
             {
-                var orderRequest = orderRequests[i];
-                orderRequest.SetOrderId(i + 1);
-                transactionHandler.Process(orderRequest);
-            }
+                algorithm.Transactions.SetOrderProcessor(transactionHandler);
 
-            // Wait for all orders to be processed
-            Assert.IsTrue(finishedEvent.Wait(10000));
-            Assert.Greater(transactionHandler.ProcessingThreadNames.Count, 1);
-            CollectionAssert.AreEquivalent(orderRequests.Select(x => x.ToString()), transactionHandler.ProcessedRequests.Select(x => x.ToString()));
+                var security = (Security)algorithm.AddEquity("SPY");
+                algorithm.SetFinishedWarmingUp();
+
+                // Set up security
+                var reference = new DateTime(2025, 07, 03, 10, 0, 0);
+                security.SetMarketPrice(new Tick(reference, security.Symbol, 300, 300));
+
+                // Creates the order
+                var orderRequests = Enumerable.Range(0, expectedOrdersCount).Select(_ => MakeOrderRequest(security, OrderType.Market, reference)).ToList();
+
+                // Act
+                for (var i = 0; i < orderRequests.Count; i++)
+                {
+                    var orderRequest = orderRequests[i];
+                    orderRequest.SetOrderId(i + 1);
+                    transactionHandler.Process(orderRequest);
+                }
+
+                // Wait for all orders to be processed
+                Assert.IsTrue(finishedEvent.Wait(10000));
+                Assert.Greater(transactionHandler.ProcessingThreadNames.Count, 1);
+                CollectionAssert.AreEquivalent(orderRequests.Select(x => x.ToString()), transactionHandler.ProcessedRequests.Select(x => x.ToString()));
+            }
+            finally
+            {
+                transactionHandler.Exit();
+            }
+        }
+
+        [Test]
+        public void ProcessesComboRequestsWhenConcurrencyIsEnabled()
+        {
+            var algorithm = new TestAlgorithm();
+            using var brokerage = new TestingConcurrentBrokerage();
+
+            const int expectedOrdersCount = 2;
+            using var finishedEvent = new ManualResetEventSlim(false);
+            var transactionHandler = new TestableConcurrentBrokerageTransactionHandler(expectedOrdersCount, finishedEvent);
+            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+
+            try
+            {
+                algorithm.Transactions.SetOrderProcessor(transactionHandler);
+                algorithm.SetCash(100000);
+                algorithm.SetFinishedWarmingUp();
+
+                var security1 = (Security)algorithm.AddEquity("SPY");
+                var security2 = (Security)algorithm.AddEquity("AAPL");
+
+                var reference = new DateTime(2025, 07, 03, 10, 0, 0);
+                security1.SetMarketPrice(new Tick(reference, security1.Symbol, 500, 500));
+                security2.SetMarketPrice(new Tick(reference, security2.Symbol, 200, 200));
+
+                var groupOrderManager = new GroupOrderManager(1, 2, -1, 1m);
+                var orderRequest1 = new SubmitOrderRequest(OrderType.ComboLimit, security1.Type, security1.Symbol, -1, 1m, 0, reference, "",
+                    groupOrderManager: groupOrderManager);
+                var orderRequest2 = new SubmitOrderRequest(OrderType.ComboLimit, security2.Type, security2.Symbol, 1, 1m, 0, reference, "",
+                    groupOrderManager: groupOrderManager);
+
+                orderRequest1.SetOrderId(1);
+                orderRequest2.SetOrderId(2);
+
+                transactionHandler.Process(orderRequest1);
+                transactionHandler.Process(orderRequest2);
+
+                Assert.IsTrue(finishedEvent.Wait(10000));
+
+                // both legs of the combo must be processed
+                Assert.IsTrue(transactionHandler.RequestProcessingThreads.ContainsKey(orderRequest1.OrderId));
+                Assert.IsTrue(transactionHandler.RequestProcessingThreads.ContainsKey(orderRequest2.OrderId));
+            }
+            finally
+            {
+                transactionHandler.Exit();
+            }
+        }
+
+        [Test]
+        public void TransactionThreadPoolStartsAtMinimumThreads()
+        {
+            var algorithm = new TestAlgorithm();
+            using var brokerage = new TestingConcurrentBrokerage();
+            using var finishedEvent = new ManualResetEventSlim(false);
+            var transactionHandler = new TestableConcurrentBrokerageTransactionHandler(1, finishedEvent);
+            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+
+            try
+            {
+                // the pool starts with the minimum number of threads and grows only on demand
+                Assert.AreEqual(2, transactionHandler.ActiveThreadCount);
+            }
+            finally
+            {
+                transactionHandler.Exit();
+            }
+        }
+
+        [TestCase(10)]
+        [TestCase(3)]
+        public void TransactionThreadPoolGrowsUnderBacklogUpToMaximum(int maximumThreads)
+        {
+            var algorithm = new TestAlgorithm();
+            using var brokerage = new TestingConcurrentBrokerage();
+
+            using var finishedEvent = new ManualResetEventSlim(false);
+            using var gate = new ManualResetEventSlim(false);
+            var transactionHandler = new TestableConcurrentBrokerageTransactionHandler(int.MaxValue, finishedEvent)
+            {
+                Gate = gate,
+                MaxThreadsOverride = maximumThreads
+            };
+            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+
+            try
+            {
+                algorithm.Transactions.SetOrderProcessor(transactionHandler);
+
+                var security = (Security)algorithm.AddEquity("SPY");
+                algorithm.SetFinishedWarmingUp();
+
+                var reference = new DateTime(2025, 07, 03, 10, 0, 0);
+                security.SetMarketPrice(new Tick(reference, security.Symbol, 300, 300));
+
+                // starts at the minimum
+                Assert.AreEqual(2, transactionHandler.ActiveThreadCount);
+
+                // keep feeding orders while threads stay blocked on the gate, forcing the pool to grow to the max
+                var orderId = 0;
+                var reachedMax = SpinWait.SpinUntil(() =>
+                {
+                    if (orderId < 1000)
+                    {
+                        var request = MakeAsyncMarketRequest(security, reference);
+                        request.SetOrderId(++orderId);
+                        transactionHandler.Process(request);
+                    }
+                    return transactionHandler.ActiveThreadCount >= maximumThreads;
+                }, 10000);
+
+                Assert.IsTrue(reachedMax, $"Pool did not grow to the maximum, current size: {transactionHandler.ActiveThreadCount}");
+                // never grows beyond the configured maximum
+                Assert.AreEqual(maximumThreads, transactionHandler.ActiveThreadCount);
+            }
+            finally
+            {
+                gate.Set();
+                transactionHandler.Exit();
+            }
+        }
+
+        [Test]
+        public void ProcessesAnOrdersRequestsInOrderAsThePoolGrows()
+        {
+            // the requests of a single order must be processed in arrival order even when the pool grows between them
+            using var gate = new ManualResetEventSlim(false);
+            var processed = new ConcurrentQueue<(int OrderId, OrderRequestType Type)>();
+            Exception processingError = null;
+            var pool = new OrderRequestProcessingPool(concurrencyEnabled: true, minimumThreads: 1, maximumThreads: 10,
+                request =>
+                {
+                    // block first so the requests pile up, then record the order they run in
+                    gate.Wait();
+                    processed.Enqueue((request.OrderId, request.OrderRequestType));
+                },
+                exception => processingError = exception);
+
+            try
+            {
+                var symbol = Symbols.SPY;
+                var reference = new DateTime(2025, 07, 03, 10, 0, 0);
+
+                // the order we track, its submit claims a worker and blocks on the gate
+                var submit = new SubmitOrderRequest(OrderType.Market, symbol.SecurityType, symbol, 1, 0, 0, reference, "");
+                submit.SetOrderId(1);
+                var order = Order.CreateOrder(submit);
+                pool.Dispatch(submit, order);
+
+                // saturate the pool with unrelated orders so it grows while the submit is still in flight
+                var fillerId = 1000;
+                var grew = SpinWait.SpinUntil(() =>
+                {
+                    var filler = new SubmitOrderRequest(OrderType.Market, symbol.SecurityType, symbol, 1, 0, 0, 0, 0, false, reference, "",
+                        asynchronous: true);
+                    filler.SetOrderId(++fillerId);
+                    pool.Dispatch(filler, Order.CreateOrder(filler));
+                    return pool.ThreadCount >= 3;
+                }, 10000);
+                Assert.IsTrue(grew, $"the pool did not grow, current size: {pool.ThreadCount}");
+
+                // the update and cancel arrive after the pool grew, they must still run after the submit and in order
+                pool.Dispatch(new UpdateOrderRequest(reference, order.Id, new UpdateOrderFields()), order);
+                pool.Dispatch(new CancelOrderRequest(reference, order.Id, ""), order);
+
+                gate.Set();
+
+                Assert.IsTrue(SpinWait.SpinUntil(() => processed.Count(x => x.OrderId == 1) >= 3, 10000),
+                    "the order's requests were not all processed");
+                var sequence = processed.Where(x => x.OrderId == 1).Select(x => x.Type).ToList();
+                Assert.AreEqual(new[] { OrderRequestType.Submit, OrderRequestType.Update, OrderRequestType.Cancel }, sequence);
+                Assert.IsNull(processingError, $"the pool reported an error: {processingError}");
+            }
+            finally
+            {
+                gate.Set();
+                pool.DisposeSafely();
+            }
+        }
+
+        [Test]
+        public void DoesNotGrowWhenOnlyOneOrderIsBusy()
+        {
+            using var gate = new ManualResetEventSlim(false);
+            var pool = new OrderRequestProcessingPool(concurrencyEnabled: true, minimumThreads: 2, maximumThreads: 10,
+                request => gate.Wait(),
+                exception => { });
+
+            try
+            {
+                var symbol = Symbols.SPY;
+                var reference = new DateTime(2025, 07, 03, 10, 0, 0);
+
+                var submit = new SubmitOrderRequest(OrderType.Market, symbol.SecurityType, symbol, 1, 0, 0, reference, "");
+                submit.SetOrderId(1);
+                var order = Order.CreateOrder(submit);
+                pool.Dispatch(submit, order);
+
+                // every follow up request is for the same order, so they are parked behind the one busy worker while
+                // the other stays idle, so the pool must not grow no matter how many pile up
+                for (var i = 0; i < 20; i++)
+                {
+                    pool.Dispatch(new UpdateOrderRequest(reference, order.Id, new UpdateOrderFields()), order);
+                }
+
+                Assert.AreEqual(2, pool.ThreadCount);
+            }
+            finally
+            {
+                gate.Set();
+                pool.DisposeSafely();
+            }
+        }
+
+        [Test]
+        public void ProcessesManyOrdersWithUpdatesAndCancelsQuickly()
+        {
+            // lots of submit/update/cancel at once, the handler does nothing so this only measures the pool
+            const int orderCount = 1000;
+            const int requestsPerOrder = 3;
+            var processedCount = 0;
+            Exception processingError = null;
+
+            var pool = new OrderRequestProcessingPool(concurrencyEnabled: true, minimumThreads: 2, maximumThreads: 10,
+                _ => Interlocked.Increment(ref processedCount),
+                exception => processingError = exception);
+
+            try
+            {
+                var symbol = Symbols.SPY;
+                var reference = new DateTime(2025, 07, 03, 10, 0, 0);
+
+                for (var i = 1; i <= orderCount; i++)
+                {
+                    var submit = new SubmitOrderRequest(OrderType.Market, symbol.SecurityType, symbol, 1, 0, 0, reference, "");
+                    submit.SetOrderId(i);
+                    var order = Order.CreateOrder(submit);
+
+                    pool.Dispatch(submit, order);
+                    pool.Dispatch(new UpdateOrderRequest(reference, order.Id, new UpdateOrderFields()), order);
+                    pool.Dispatch(new CancelOrderRequest(reference, order.Id, ""), order);
+                }
+
+                // if the pool ever hangs or falls behind this wait times out instead of finishing in a few ms
+                var expectedRequests = orderCount * requestsPerOrder;
+                Assert.IsTrue(SpinWait.SpinUntil(() => processedCount >= expectedRequests, 10000));
+                Assert.IsNull(processingError);
+            }
+            finally
+            {
+                pool.DisposeSafely();
+            }
+        }
+
+        private static SubmitOrderRequest MakeAsyncMarketRequest(Security security, DateTime date)
+        {
+            return new SubmitOrderRequest(OrderType.Market, security.Type, security.Symbol, 1, 0, 0, 0, 0, false, date, "",
+                asynchronous: true);
         }
 
         [TestCase("OnAccountChanged")]
@@ -2417,9 +3242,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             algorithm.SetBrokerageMessageHandler(new TestBrokerageMessageHandler());
 
             // Initialize the transaction handler and brokerage
-            var transactionHandler = new TestBrokerageTransactionHandler();
+            _transactionHandler = new TestBrokerageTransactionHandler();
             using var brokerage = new EventEmittingBrokerage(algorithm);
-            transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
 
             // Set up option security and add a submitted order
             algorithm.AddOption("SPY");
@@ -2431,9 +3256,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
                 Id = 1,
                 BrokerId = new List<string> { "1" }
             };
-            transactionHandler.AddOpenOrder(orderRequest, algorithm);
+            _transactionHandler.AddOpenOrder(orderRequest, algorithm);
             // Order status should be Submitted
-            Assert.AreEqual(OrderStatus.Submitted, transactionHandler.GetOrdersByBrokerageId(1)[0].Status);
+            Assert.AreEqual(OrderStatus.Submitted, _transactionHandler.GetOrdersByBrokerageId(1)[0].Status);
 
             // Stop the algorithm
             algorithm.Status = AlgorithmStatus.Stopped;
@@ -2450,7 +3275,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
                 case "OnOptionNotification":
                     brokerage.CreateOptionNotificationEvent(new OptionNotificationEventArgs(option.Symbol, 5));
                     // Order status should still be Submitted
-                    Assert.AreEqual(OrderStatus.Submitted, transactionHandler.GetOrdersByBrokerageId(1)[0].Status);
+                    Assert.AreEqual(OrderStatus.Submitted, _transactionHandler.GetOrdersByBrokerageId(1)[0].Status);
                     break;
 
                 case "OnNewBrokerageOrderNotification":
@@ -2461,7 +3286,7 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
                     };
                     brokerage.CreateNewBrokerageOrderNotificationEvent(new NewBrokerageOrderNotificationEventArgs(order));
                     // No new orders should have been added
-                    Assert.AreEqual(1, transactionHandler.GetOrdersByBrokerageId(1).Count);
+                    Assert.AreEqual(1, _transactionHandler.GetOrdersByBrokerageId(1).Count);
                     break;
 
                 case "OnOrderIdChanged":
@@ -2471,9 +3296,9 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
                         BrokerId = new List<string> { "2" }
                     });
                     // No order should exist under the new broker ID
-                    Assert.AreEqual(0, transactionHandler.GetOrdersByBrokerageId(2).Count);
+                    Assert.AreEqual(0, _transactionHandler.GetOrdersByBrokerageId(2).Count);
                     // Original broker ID should remain unchanged
-                    Assert.AreEqual("1", transactionHandler.GetOrdersByBrokerageId(1)[0].BrokerId[0]);
+                    Assert.AreEqual("1", _transactionHandler.GetOrdersByBrokerageId(1)[0].BrokerId[0]);
                     break;
 
                 case "OnOrderUpdated":
@@ -2483,15 +3308,82 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
                         BrokerId = new List<string> { "1" },
                         StopTriggered = false
                     };
-                    transactionHandler.AddOpenOrder(stopLimitOrder, algorithm);
-                    brokerage.CreateOrderUpdatedEvent(new OrderUpdateEvent { OrderId = 2, StopTriggered = true });
-                    var updatedStopLimitOrder = (StopLimitOrder)transactionHandler
+                    _transactionHandler.AddOpenOrder(stopLimitOrder, algorithm);
+                    brokerage.CreateOrderUpdatedEvent(new OrderUpdateEvent { OrderId = 2, StopTriggered = true, StopTriggeredTime = referenceDateTime });
+                    var updatedStopLimitOrder = (StopLimitOrder)_transactionHandler
                         .GetOrdersByBrokerageId(1)
                         .First(e => e.Id == 2);
                     // StopTriggered flag should remain false
                     Assert.IsFalse(updatedStopLimitOrder.StopTriggered);
+                    Assert.IsNull(updatedStopLimitOrder.StopTriggeredTime);
                     break;
             }
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void BrokerageTransactionHandlerAppliesStopLimitOrderUpdates(bool providesStopTriggeredTime)
+        {
+            var referenceDateTime = new DateTime(2024, 01, 25, 10, 0, 0);
+
+            var algorithm = new TestAlgorithm();
+            algorithm.SubscriptionManager.SetDataManager(new DataManagerStub(algorithm));
+            algorithm.SetBrokerageMessageHandler(new TestBrokerageMessageHandler());
+
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            using var brokerage = new EventEmittingBrokerage(algorithm);
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+
+            var security = algorithm.AddEquity("SPY");
+            var stopLimitOrder = new StopLimitOrder(security.Symbol, 100, 100, 100, referenceDateTime)
+            {
+                Id = 1,
+                BrokerId = new List<string> { "1" }
+            };
+            _transactionHandler.AddOpenOrder(stopLimitOrder, algorithm);
+            algorithm.Status = AlgorithmStatus.Running;
+
+            var stopTriggeredTime = providesStopTriggeredTime ? referenceDateTime : (DateTime?)null;
+            brokerage.CreateOrderUpdatedEvent(new OrderUpdateEvent { OrderId = 1, StopTriggered = true, StopTriggeredTime = stopTriggeredTime });
+
+            var updatedStopLimitOrder = (StopLimitOrder)_transactionHandler.GetOrdersByBrokerageId(1).Single();
+            Assert.IsTrue(updatedStopLimitOrder.StopTriggered);
+            // brokerages that don't provide the trigger time get the current algorithm time
+            Assert.AreEqual(providesStopTriggeredTime ? referenceDateTime : algorithm.UtcTime, updatedStopLimitOrder.StopTriggeredTime);
+        }
+
+        [TestCase(DataNormalizationMode.Raw, 15.10, 0.03)]
+        [TestCase(DataNormalizationMode.SplitAdjusted, 15.10, 0.03)]
+        [TestCase(DataNormalizationMode.Raw, 20, 0)]
+        public void DelistingAfterCashDistributionDoesNotCountItTwice(DataNormalizationMode mode, decimal distribution, decimal expectedFillPrice)
+        {
+            const decimal lastPrice = 15.13m;
+            const int quantity = 100;
+            var referenceDateTime = new DateTime(2024, 05, 17, 16, 0, 0);
+
+            var algorithm = new TestAlgorithm();
+            algorithm.SetBrokerageMessageHandler(new TestBrokerageMessageHandler());
+
+            _transactionHandler = new TestBrokerageTransactionHandler();
+            using var brokerage = new EventEmittingBrokerage(algorithm);
+            _transactionHandler.Initialize(algorithm, brokerage, new BacktestingResultHandler());
+
+            // the security never trades again after this bar, it pays out the distribution and is delisted
+            var security = algorithm.AddEquity("SPY", dataNormalizationMode: mode);
+            security.SetMarketPrice(new TradeBar(referenceDateTime, security.Symbol, lastPrice, lastPrice, lastPrice, lastPrice, 1000, Time.OneMinute));
+            security.Holdings.SetHoldings(lastPrice, quantity);
+            algorithm.Status = AlgorithmStatus.Running;
+            var initialCash = algorithm.Portfolio.Cash;
+
+            algorithm.Portfolio.ApplyDividend(new Dividend(security.Symbol, referenceDateTime.Date.AddDays(3), distribution, lastPrice), false, mode);
+            brokerage.CreateDelistingNotificationEvent(new DelistingNotificationEventArgs(security.Symbol));
+
+            var fill = _transactionHandler.OrderEvents.Single(orderEvent => orderEvent.Status == OrderStatus.Filled);
+            Assert.AreEqual(expectedFillPrice, fill.FillPrice);
+            Assert.AreEqual(0, security.Holdings.Quantity);
+            // the position is realized once: the distribution plus what is left of the price
+            Assert.AreEqual(initialCash + quantity * (distribution + expectedFillPrice), algorithm.Portfolio.Cash);
+            Assert.AreEqual(algorithm.Portfolio.Cash, algorithm.Portfolio.TotalPortfolioValue);
         }
 
         internal class TestIncrementalOrderIdAlgorithm : OrderTicketDemoAlgorithm
@@ -2543,6 +3435,33 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
             }
         }
 
+        internal class LastPriceHistoryProvider : HistoryProviderBase
+        {
+            private readonly decimal _price;
+
+            public override int DataPointCount => 1;
+
+            public LastPriceHistoryProvider(decimal price)
+            {
+                _price = price;
+            }
+
+            public override void Initialize(HistoryProviderInitializeParameters parameters)
+            {
+            }
+
+            public override IEnumerable<Slice> GetHistory(IEnumerable<HistoryRequest> requests, DateTimeZone sliceTimeZone)
+            {
+                var time = new DateTime(2021, 9, 8, 16, 0, 0);
+                var bars = new List<BaseData>();
+                foreach (var symbol in requests.Select(x => x.Symbol).Distinct())
+                {
+                    bars.Add(new TradeBar(time, symbol, _price, _price, _price, _price, 0));
+                }
+                return new[] { new Slice(time, bars, time) };
+            }
+        }
+
         internal class TestBrokerageModel : DefaultBrokerageModel
         {
             public override bool CanUpdateOrder(Security security, Order order, UpdateOrderRequest request, out BrokerageMessageEvent message)
@@ -2572,11 +3491,19 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
         {
             private BacktestingBrokerage _underlyingBrokerage;
 
+            public List<Holding> AccountHoldings { get; set; }
+
+            // the number of GetAccountHoldings calls that throw before one succeeds
+            public int AccountHoldingsFailures { get; set; }
+
             public override bool IsConnected => _underlyingBrokerage.IsConnected;
 
-            public NoSubmitTestBrokerage(IAlgorithm algorithm) : base("NoSubmitTestBrokerage")
+            public override bool HoldingsSyncEnabled { get; }
+
+            public NoSubmitTestBrokerage(IAlgorithm algorithm, bool holdingsSyncEnabled = true) : base("NoSubmitTestBrokerage")
             {
                 _underlyingBrokerage = new BacktestingBrokerage(algorithm);
+                HoldingsSyncEnabled = holdingsSyncEnabled;
             }
             public override bool PlaceOrder(Order order)
             {
@@ -2613,7 +3540,12 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
 
             public override List<Holding> GetAccountHoldings()
             {
-                return _underlyingBrokerage.GetAccountHoldings();
+                if (AccountHoldingsFailures-- > 0)
+                {
+                    throw new Exception("Connection error in GetAccountHoldings");
+                }
+
+                return AccountHoldings ?? _underlyingBrokerage.GetAccountHoldings();
             }
 
             public override List<CashAmount> GetCashBalance()
@@ -2653,6 +3585,20 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
 
             protected override TimeSpan TimeSinceLastFill => TestTimeSinceLastFill;
 
+            // no worker thread: these tests drive HandleOrderRequest manually
+            protected override bool SynchronousProcessing => true;
+
+            // the tests handle the request themselves after submitting it, so there is nothing to wait for
+            protected override void WaitForOrderSubmission(OrderTicket ticket)
+            {
+            }
+
+            // drains the queued requests like the engine would, so tests can leave the queue truly empty or not
+            public void PumpPendingRequests()
+            {
+                ProcessPendingRequests();
+            }
+
             public override void Initialize(IAlgorithm algorithm, IBrokerage brokerage, IResultHandler resultHandler)
             {
                 _brokerage = brokerage;
@@ -2665,14 +3611,24 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
                 return _brokerage.LastSyncDateTimeUtc.ConvertFromUtc(TimeZones.NewYork);
             }
 
-            protected override void InitializeTransactionThread()
-            {
-                _orderRequestQueues = new() { new BusyCollection<OrderRequest>() };
-            }
-
             public new void RoundOrderPrices(Order order, Security security)
             {
                 base.RoundOrderPrices(order, security);
+            }
+        }
+
+        private class TestPriceVariationModel : IPriceVariationModel
+        {
+            private readonly decimal _increment;
+
+            public TestPriceVariationModel(decimal increment)
+            {
+                _increment = increment;
+            }
+
+            public decimal GetMinimumPriceVariation(GetMinimumPriceVariationParameters parameters)
+            {
+                return _increment;
             }
         }
 
@@ -2746,6 +3702,17 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
 
             public ConcurrentBag<OrderRequest> ProcessedRequests = new();
 
+            public ConcurrentDictionary<int, string> RequestProcessingThreads = new();
+
+            // blocks threads so requests pile up and force the pool to grow
+            public ManualResetEventSlim Gate;
+
+            public int ActiveThreadCount => ProcessingThreadsCount;
+
+            // overrides the pool maximum without touching the global Config
+            public int? MaxThreadsOverride { get; set; }
+            protected override int MaximumTransactionThreads => MaxThreadsOverride ?? base.MaximumTransactionThreads;
+
             public TestableConcurrentBrokerageTransactionHandler(int expectedOrdersCount, ManualResetEventSlim finishedEvent)
             {
                 _expectedOrdersCount = expectedOrdersCount;
@@ -2754,13 +3721,17 @@ namespace QuantConnect.Tests.Engine.BrokerageTransactionHandlerTests
 
             public override void HandleOrderRequest(OrderRequest request)
             {
+                Gate?.Wait();
+
                 base.HandleOrderRequest(request);
 
                 // Capture the thread name for debugging purposes
+                var threadName = Thread.CurrentThread.Name ?? Environment.CurrentManagedThreadId.ToString();
                 lock (ProcessingThreadNames)
                 {
-                    ProcessingThreadNames.Add(Thread.CurrentThread.Name ?? Environment.CurrentManagedThreadId.ToString());
+                    ProcessingThreadNames.Add(threadName);
                 }
+                RequestProcessingThreads[request.OrderId] = threadName;
 
                 ProcessedRequests.Add(request);
 

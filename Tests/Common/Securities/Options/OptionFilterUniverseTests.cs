@@ -14,6 +14,7 @@
 */
 
 using NUnit.Framework;
+using Python.Runtime;
 using QuantConnect.Data;
 using QuantConnect.Data.Market;
 using QuantConnect.Data.UniverseSelection;
@@ -141,7 +142,7 @@ namespace QuantConnect.Tests.Common.Securities.Options
         [TestCase("Delta", 0.63, 0.64, 4)]
         [TestCase("Gamma", 0.0008, 0.0011, 4)]
         [TestCase("Vega", 7.5, 11.3, 5)]
-        [TestCase("Theta", -1.10, -0.50, 8)]
+        [TestCase("Theta", -401.50, -182.50, 8)]
         [TestCase("Rho", 4, 10, 10)]
         public void FiltersContractsByIndividualGreek(string greekName, decimal greekMinValue, decimal greekMaxValue, int expectedContracts)
         {
@@ -170,8 +171,8 @@ namespace QuantConnect.Tests.Common.Securities.Options
             var deltaMax = 0.68m;
             var gammaMin = 0.00024m;
             var gammaMax = 0.0028m;
-            var thetaMin = -1.40m;
-            var thetaMax = -0.40m;
+            var thetaMin = -511m;
+            var thetaMax = -146m;
             var expectedContracts = 11;
 
             // Set up
@@ -193,7 +194,7 @@ namespace QuantConnect.Tests.Common.Securities.Options
         }
 
         [Test]
-        public void OptionUnivereDataFiltersAreNotSupportedForFutureOptions()
+        public void OptionUniverseDataFiltersAreNotSupportedForFutureOptions()
         {
             // Set up
             var symbol = Symbols.CreateFutureOptionSymbol(Symbols.ES_Future_Chain, OptionRight.Call,
@@ -227,6 +228,104 @@ namespace QuantConnect.Tests.Common.Securities.Options
                 Assert.Throws<InvalidOperationException>(() => universe.Rho(0m, 1m));
                 Assert.Throws<InvalidOperationException>(() => universe.R(0m, 1m));
             });
+        }
+
+        [Test]
+        public void TypeFiltersMustBeAppliedBeforeExpiryFilters()
+        {
+            var universe = new OptionFilterUniverse(GetOption(), _testOptionsData, _underlying);
+            var count = universe.Count;
+
+            universe.FrontMonth();
+
+            Assert.Less(universe.Count, count);
+            Assert.Throws<InvalidOperationException>(() => universe.StandardsOnly());
+        }
+
+        [Test]
+        public void CountReturnsTheNumberOfContractsInTheUniverse()
+        {
+            var minIV = 0.10m;
+            var maxIV = 0.12m;
+            var expectedContracts = 11;
+
+            // Set up
+            var universe = new OptionFilterUniverse(GetOption(), _testOptionsData, _underlying);
+            universe.Refresh(_testOptionsData, _underlying, _underlying.EndTime);
+
+            Assert.AreEqual(_testOptionsData.Count, universe.Count);
+
+            // Filter and check the count reflects the filtered contracts
+            universe.ImpliedVolatility(minIV, maxIV);
+            Assert.AreEqual(expectedContracts, universe.Count);
+        }
+
+        [Test]
+        public void CountIsUpdatedAsFiltersReduceTheUniverse()
+        {
+            // Use an underlying price that matches one of the strikes in the test data
+            // so that the strikes filter can find contracts around the ATM strike
+            var underlying = new TradeBar
+            {
+                Symbol = _underlying.Symbol,
+                Close = 5410m,
+                Time = _underlying.Time,
+                EndTime = _underlying.EndTime
+            };
+
+            // Set up
+            var universe = new OptionFilterUniverse(GetOption(), _testOptionsData, underlying);
+            universe.Refresh(_testOptionsData, underlying, underlying.EndTime);
+
+            Assert.AreEqual(_testOptionsData.Count, universe.Count);
+
+            // Contracts with strikes 5405, 5410 and 5415
+            universe.Strikes(-1, 1);
+            Assert.AreEqual(13, universe.Count);
+
+            // Out of those, contracts expiring within 60 days: 2024-07-19 and 2024-08-16
+            universe.Expiration(0, 60);
+            Assert.AreEqual(6, universe.Count);
+        }
+
+        [Test]
+        public void EmptyContractFilterUniverseCountIsZero()
+        {
+            var universe = new OptionFilterUniverse(GetOption(), _testOptionsData, _underlying);
+            var emptyUniverse = new EmptyContractFilter<OptionUniverse>().Filter(universe);
+
+            Assert.AreEqual(0, emptyUniverse.Count);
+        }
+
+        [Test]
+        public void PythonLenReturnsTheNumberOfContractsInTheUniverse()
+        {
+            var minIV = 0.10m;
+            var maxIV = 0.12m;
+            var expectedContracts = 11;
+
+            // Set up
+            var universe = new OptionFilterUniverse(GetOption(), _testOptionsData, _underlying);
+            universe.Refresh(_testOptionsData, _underlying, _underlying.EndTime);
+
+            using (Py.GIL())
+            {
+                using var module = PyModule.FromString("testModule",
+                    @"
+def get_length(universe):
+    return len(universe)");
+                using var getLength = module.GetAttr("get_length");
+                using var pyUniverse = universe.ToPython();
+
+                // The whole universe
+                using var length = getLength.Invoke(pyUniverse);
+                Assert.AreEqual(_testOptionsData.Count, length.As<int>());
+
+                // Filter and check the length reflects the filtered contracts
+                universe.ImpliedVolatility(minIV, maxIV);
+                using var filteredLength = getLength.Invoke(pyUniverse);
+                Assert.AreEqual(expectedContracts, filteredLength.As<int>());
+            }
         }
 
         private static Option GetOption(Symbol symbol = null)

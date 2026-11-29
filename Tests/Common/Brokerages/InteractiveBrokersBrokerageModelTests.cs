@@ -148,8 +148,39 @@ namespace QuantConnect.Tests.Common.Brokerages
             var security = algo.AddSecurity(securityType, ticker);
 
             var order = new MarketOnOpenOrder(security.Symbol, 1, DateTime.UtcNow);
-            var result = _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message);
+            var result = _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out _);
             Assert.IsTrue(result);
+        }
+
+        [TestCase(OrderType.ComboLegLimit, 2, true)]
+        [TestCase(OrderType.ComboLimit, 4, true)]
+        [TestCase(OrderType.ComboLegLimit, 4, false)]
+        public void CanSubmitComboOrdersWithExpectedLegValidation(OrderType orderType, int legCount, bool shouldSubmit)
+        {
+            var algo = new AlgorithmStub();
+            var security = algo.AddSecurity(SecurityType.Option, "SPY");
+            var groupOrderManager = new GroupOrderManager(1, legCount, 1, 100m);
+
+            Order order = orderType switch
+            {
+                OrderType.ComboLimit => new ComboLimitOrder(security.Symbol, 1, 100m, DateTime.UtcNow, groupOrderManager),
+                OrderType.ComboLegLimit => new ComboLegLimitOrder(security.Symbol, 1, 100m, DateTime.UtcNow, groupOrderManager),
+                _ => throw new ArgumentOutOfRangeException(nameof(orderType), orderType, "Unexpected combo order type")
+            };
+
+            var canSubmit = _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message);
+            Assert.AreEqual(shouldSubmit, canSubmit);
+
+            if (shouldSubmit)
+            {
+                Assert.IsNull(message);
+            }
+            else
+            {
+                Assert.AreEqual(BrokerageMessageType.Warning, message.Type);
+                Assert.AreEqual("NotSupported", message.Code);
+                StringAssert.Contains("does not support four-leg ComboLegLimit orders", message.Message);
+            }
         }
 
         [TestCase("ES", SecurityType.Future)]
@@ -161,15 +192,15 @@ namespace QuantConnect.Tests.Common.Brokerages
             var security = algo.AddSecurity(securityType, ticker);
 
             var order = new MarketOnCloseOrder(security.Symbol, 1, DateTime.UtcNow);
-            var result = _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message);
+            var result = _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out _);
             Assert.IsTrue(result);
         }
 
         [TestCase(AccountType.Cash, 1)]
         [TestCase(AccountType.Margin, 10)]
-        public void GetsCorrectLeverageForCfds(AccountType accounType, decimal expectedLeverage)
+        public void GetsCorrectLeverageForCfds(AccountType accountType, decimal expectedLeverage)
         {
-            var brokerageModel = new InteractiveBrokersBrokerageModel(accounType);
+            var brokerageModel = new InteractiveBrokersBrokerageModel(accountType);
             var security = new Cfd(Symbols.DE10YBEUR,
                 SecurityExchangeHours.AlwaysOpen(TimeZones.NewYork),
                 new Cash("USD", 0, 0),
@@ -193,7 +224,7 @@ namespace QuantConnect.Tests.Common.Brokerages
                 new SecurityCache());
             var order = new MarketOrder(security.Symbol, 1, new DateTime(2023, 1, 20));
 
-            var canSubmit = _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out var message);
+            var canSubmit = _interactiveBrokersBrokerageModel.CanSubmitOrder(security, order, out _);
 
             Assert.IsTrue(canSubmit);
         }

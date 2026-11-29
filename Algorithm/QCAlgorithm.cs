@@ -15,6 +15,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Globalization;
@@ -58,7 +59,6 @@ using QuantConnect.Commands;
 using Newtonsoft.Json;
 using QuantConnect.Securities.Index;
 using QuantConnect.Api;
-using Common.Util;
 
 namespace QuantConnect.Algorithm
 {
@@ -106,6 +106,9 @@ namespace QuantConnect.Algorithm
         private HashSet<string> _tags;
         private bool _tagsLimitReachedLogSent;
         private bool _tagsCollectionTruncatedLogSent;
+        private bool _hasShownDailyConsolidationWarning;
+        private bool _optionUnderlyingResolutionWarningSent;
+        private bool _indexOptionTickerAsUnderlyingWarningSent;
         private DateTime _start;
         private DateTime _startDate;   //Default start and end dates.
         private DateTime _endDate;     //Default end to yesterday
@@ -118,6 +121,8 @@ namespace QuantConnect.Algorithm
         private ConcurrentQueue<string> _logMessages = new ConcurrentQueue<string>();
         private ConcurrentQueue<string> _errorMessages = new ConcurrentQueue<string>();
         private IStatisticsService _statisticsService;
+        // summary statistics set before the statistics service is attached, e.g. during Initialize
+        private Dictionary<string, string> _pendingSummaryStatistics;
         private IBrokerageModel _brokerageModel;
 
         private bool _sentBroadcastCommandsDisabled;
@@ -149,6 +154,9 @@ namespace QuantConnect.Algorithm
         private TimeSpan? _warmupTimeSpan;
         private int? _warmupBarCount;
         private Dictionary<string, string> _parameters = new Dictionary<string, string>();
+        private bool _deploymentDetailsSet;
+        private readonly HashSet<string> _dataMappingModeFallbackWarnedMarkets = new();
+        private bool _ignoredContinuousFutureSettingsWarningSent;
         private SecurityDefinitionSymbolResolver _securityDefinitionSymbolResolver;
 
         private SecurityDefinitionSymbolResolver SecurityDefinitionSymbolResolver
@@ -183,7 +191,7 @@ namespace QuantConnect.Algorithm
 
             //Initialise Start Date:
             _startDate = new DateTime(1998, 01, 01);
-            // intialize our time keeper with only new york
+            // initialize our time keeper with only new york
             _timeKeeper = new TimeKeeper(_startDate, new[] { TimeZones.NewYork });
             // set our local time zone
             _localTimeKeeper = _timeKeeper.GetLocalTimeKeeper(TimeZones.NewYork);
@@ -203,7 +211,19 @@ namespace QuantConnect.Algorithm
             SubscriptionManager = new SubscriptionManager(_timeKeeper);
 
             Securities = new SecurityManager(_timeKeeper);
+            Securities.CollectionChanged += (sender, args) =>
+            {
+                // the removed security's indicators and consolidators would otherwise be kept but never updated again
+                if (args.Action == NotifyCollectionChangedAction.Remove)
+                {
+                    foreach (Security security in args.OldItems)
+                    {
+                        RemoveSecurityConsolidators(security.Symbol);
+                    }
+                }
+            };
             Transactions = new SecurityTransactionManager(this, Securities);
+            OrderFactory = new OrderFactory(this);
             Portfolio = new SecurityPortfolioManager(Securities, Transactions, Settings, DefaultOrderProperties);
             SignalExport = new SignalExportManager(this);
 
@@ -223,7 +243,7 @@ namespace QuantConnect.Algorithm
             Universe = new UniverseDefinitions(this);
             UniverseSettings = new UniverseSettings(Resolution.Minute, Security.NullLeverage, true, false, TimeSpan.FromDays(1));
 
-            // initialize our scheduler, this acts as a liason to the real time handler
+            // initialize our scheduler, this acts as a liaison to the real time handler
             Schedule = new ScheduleManager(this, Securities, TimeZone, MarketHoursDatabase);
 
             // initialize the trade builder
@@ -746,6 +766,13 @@ namespace QuantConnect.Algorithm
         public ObjectStore ObjectStore { get; private set; }
 
         /// <summary>
+        /// Gets a read-only view of the deployment details shared by the brokerage, data queue handler or any other component,
+        /// for example account information. Usually empty when not running in live mode
+        /// </summary>
+        [DocumentationAttribute(LiveTrading)]
+        public ReadOnlyExtendedDictionary<string, string> DeploymentDetails { get; private set; } = new();
+
+        /// <summary>
         /// The current statistics for the running algorithm.
         /// </summary>
         [DocumentationAttribute(StatisticsTag)]
@@ -913,6 +940,25 @@ namespace QuantConnect.Algorithm
         public ReadOnlyExtendedDictionary<string, string> GetParameters()
         {
             return _parameters.ToReadOnlyExtendedDictionary();
+        }
+
+        /// <summary>
+        /// Sets the deployment details read-only view. Can only be set once, it's shared by the engine
+        /// </summary>
+        /// <param name="deploymentDetails">The deployment details</param>
+        [DocumentationAttribute(LiveTrading)]
+        public void SetDeploymentDetails(ReadOnlyExtendedDictionary<string, string> deploymentDetails)
+        {
+            if (deploymentDetails == null)
+            {
+                throw new ArgumentNullException(nameof(deploymentDetails));
+            }
+            if (_deploymentDetailsSet && !ReferenceEquals(DeploymentDetails, deploymentDetails))
+            {
+                throw new InvalidOperationException("QCAlgorithm.SetDeploymentDetails(): the deployment details have already been set, they can only be set once");
+            }
+            DeploymentDetails = deploymentDetails;
+            _deploymentDetailsSet = true;
         }
 
         /// <summary>
@@ -1314,7 +1360,7 @@ namespace QuantConnect.Algorithm
         {
             if (_locked)
             {
-                throw new InvalidOperationException("Algorithm.SetTimeZone(): Cannot change time zone after algorithm running.");
+                throw new InvalidOperationException(Messages.QCAlgorithm.SetTimeZoneAlreadyRunning());
             }
 
             if (timeZone == null) throw new ArgumentNullException(nameof(timeZone));
@@ -1449,7 +1495,7 @@ namespace QuantConnect.Algorithm
         {
             if (_locked)
             {
-                throw new InvalidOperationException("Algorithm.SetBenchmark(): Cannot change Benchmark after algorithm initialized.");
+                throw new InvalidOperationException(Messages.QCAlgorithm.SetBenchmarkAlreadyInitialized());
             }
 
             var market = GetMarket(null, symbol, securityType, defaultMarket: Market.USA);
@@ -1494,7 +1540,7 @@ namespace QuantConnect.Algorithm
         /// <summary>
         /// Sets the benchmark used for computing statistics of the algorithm to the specified symbol
         /// </summary>
-        /// <param name="symbol">symbol to use as the benchmark</param>
+        /// <param name="symbol">symbol to use as the benchmark, null to disable the benchmark</param>
         [DocumentationAttribute(TradingAndOrders)]
         [DocumentationAttribute(SecuritiesAndPortfolio)]
         [DocumentationAttribute(Indicators)]
@@ -1502,7 +1548,14 @@ namespace QuantConnect.Algorithm
         {
             if (_locked)
             {
-                throw new InvalidOperationException("Algorithm.SetBenchmark(): Cannot change Benchmark after algorithm initialized.");
+                throw new InvalidOperationException(Messages.QCAlgorithm.SetBenchmarkAlreadyInitialized());
+            }
+
+            if (symbol == null)
+            {
+                // Equivalent to no benchmark
+                Benchmark = new FuncBenchmark(_ => 0);
+                return;
             }
 
             // Create our security benchmark
@@ -1521,7 +1574,7 @@ namespace QuantConnect.Algorithm
         {
             if (_locked)
             {
-                throw new InvalidOperationException("Algorithm.SetBenchmark(): Cannot change Benchmark after algorithm initialized.");
+                throw new InvalidOperationException(Messages.QCAlgorithm.SetBenchmarkAlreadyInitialized());
             }
 
             Benchmark = new FuncBenchmark(benchmark);
@@ -1598,8 +1651,7 @@ namespace QuantConnect.Algorithm
         {
             if (_locked)
             {
-                throw new InvalidOperationException("Algorithm.SetAccountCurrency(): " +
-                    "Cannot change AccountCurrency after algorithm initialized.");
+                throw new InvalidOperationException(Messages.QCAlgorithm.SetAccountCurrencyAlreadyInitialized());
             }
 
             if (startingCash == null)
@@ -1652,7 +1704,7 @@ namespace QuantConnect.Algorithm
             }
             else
             {
-                throw new InvalidOperationException("Algorithm.SetCash(): Cannot change cash available after algorithm initialized.");
+                throw new InvalidOperationException(Messages.QCAlgorithm.SetCashAlreadyInitialized());
             }
         }
 
@@ -1671,7 +1723,7 @@ namespace QuantConnect.Algorithm
             }
             else
             {
-                throw new InvalidOperationException("Algorithm.SetCash(): Cannot change cash available after algorithm initialized.");
+                throw new InvalidOperationException(Messages.QCAlgorithm.SetCashAlreadyInitialized());
             }
         }
 
@@ -1777,7 +1829,7 @@ namespace QuantConnect.Algorithm
             }
             else
             {
-                throw new InvalidOperationException("Algorithm.SetStartDate(): Cannot change start date after algorithm initialized.");
+                throw new InvalidOperationException(Messages.QCAlgorithm.SetStartDateAlreadyInitialized());
             }
         }
 
@@ -1796,7 +1848,7 @@ namespace QuantConnect.Algorithm
             //1. Check not locked already:
             if (_locked)
             {
-                throw new InvalidOperationException("Algorithm.SetEndDate(): Cannot change end date after algorithm initialized.");
+                throw new InvalidOperationException(Messages.QCAlgorithm.SetEndDateAlreadyInitialized());
             }
 
             //Validate:
@@ -1812,7 +1864,7 @@ namespace QuantConnect.Algorithm
         }
 
         /// <summary>
-        /// Lock the algorithm initialization to avoid user modifiying cash and data stream subscriptions
+        /// Lock the algorithm initialization to avoid user modifying cash and data stream subscriptions
         /// </summary>
         /// <remarks>Intended for Internal QC Lean Engine use only to prevent accidental manipulation of important properties</remarks>
         [DocumentationAttribute(AlgorithmFramework)]
@@ -1843,7 +1895,7 @@ namespace QuantConnect.Algorithm
             if (!_locked)
             {
                 _liveMode = live;
-                Notify = new NotificationManager(live);
+                Notify = new NotificationManager(live, Error);
                 TradeBuilder.SetLiveMode(live);
                 Securities.SetLiveMode(live);
                 Transactions.SetLiveMode(live);
@@ -1902,7 +1954,7 @@ namespace QuantConnect.Algorithm
         /// <param name="dataMappingMode">The contract mapping mode to use for the security</param>
         /// <param name="dataNormalizationMode">The price scaling mode to use for the security</param>
         [DocumentationAttribute(AddingData)]
-        public Security AddSecurity(SecurityType securityType, string ticker, Resolution? resolution = null, bool fillForward = true, bool extendedMarketHours = false,
+        public Security AddSecurity(SecurityType securityType, string ticker, Resolution? resolution = null, bool? fillForward = null, bool? extendedMarketHours = null,
             DataMappingMode? dataMappingMode = null, DataNormalizationMode? dataNormalizationMode = null)
         {
             return AddSecurity(securityType, ticker, resolution, fillForward, Security.NullLeverage, extendedMarketHours, dataMappingMode, dataNormalizationMode);
@@ -1921,7 +1973,7 @@ namespace QuantConnect.Algorithm
         /// <param name="dataNormalizationMode">The price scaling mode to use for the security</param>
         /// <remarks> AddSecurity(SecurityType securityType, Symbol symbol, Resolution resolution, bool fillForward, decimal leverage, bool extendedMarketHours)</remarks>
         [DocumentationAttribute(AddingData)]
-        public Security AddSecurity(SecurityType securityType, string ticker, Resolution? resolution, bool fillForward, decimal leverage, bool extendedMarketHours,
+        public Security AddSecurity(SecurityType securityType, string ticker, Resolution? resolution, bool? fillForward, decimal leverage, bool? extendedMarketHours,
             DataMappingMode? dataMappingMode = null, DataNormalizationMode? dataNormalizationMode = null)
         {
             return AddSecurity(securityType, ticker, resolution, null, fillForward, leverage, extendedMarketHours, dataMappingMode, dataNormalizationMode);
@@ -1940,7 +1992,7 @@ namespace QuantConnect.Algorithm
         /// <param name="dataMappingMode">The contract mapping mode to use for the security</param>
         /// <param name="dataNormalizationMode">The price scaling mode to use for the security</param>
         [DocumentationAttribute(AddingData)]
-        public Security AddSecurity(SecurityType securityType, string ticker, Resolution? resolution, string market, bool fillForward, decimal leverage, bool extendedMarketHours,
+        public Security AddSecurity(SecurityType securityType, string ticker, Resolution? resolution, string market, bool? fillForward, decimal leverage, bool? extendedMarketHours,
             DataMappingMode? dataMappingMode = null, DataNormalizationMode? dataNormalizationMode = null)
         {
             // if AddSecurity method is called to add an option or a future, we delegate a call to respective methods
@@ -1989,7 +2041,7 @@ namespace QuantConnect.Algorithm
         /// For example, 0 (default) will use the front month, 1 will use the back month contract</param>
         /// <returns>The new Security that was added to the algorithm</returns>
         [DocumentationAttribute(AddingData)]
-        public Security AddSecurity(Symbol symbol, Resolution? resolution = null, bool fillForward = true, decimal leverage = Security.NullLeverage, bool extendedMarketHours = false,
+        public Security AddSecurity(Symbol symbol, Resolution? resolution = null, bool? fillForward = null, decimal leverage = Security.NullLeverage, bool? extendedMarketHours = null,
             DataMappingMode? dataMappingMode = null, DataNormalizationMode? dataNormalizationMode = null, int contractDepthOffset = 0)
         {
             // allow users to specify negative numbers, we get the abs of it
@@ -2001,15 +2053,16 @@ namespace QuantConnect.Algorithm
             }
 
             var isCanonical = symbol.IsCanonical();
+            var securityFillForward = fillForward ??= UniverseSettings.FillForward;
+            extendedMarketHours ??= UniverseSettings.ExtendedMarketHours;
 
             // Short-circuit to AddOptionContract because it will add the underlying if required
             if (!isCanonical && symbol.SecurityType.IsOption())
             {
-                return AddOptionContract(symbol, resolution, fillForward, leverage, extendedMarketHours);
+                return AddOptionContract(symbol, resolution, securityFillForward, leverage, extendedMarketHours.Value);
             }
 
             var securityResolution = resolution;
-            var securityFillForward = fillForward;
             if (isCanonical)
             {
                 // canonical options and futures are daily only
@@ -2026,7 +2079,7 @@ namespace QuantConnect.Algorithm
                 configs = SubscriptionManager.SubscriptionDataConfigService.Add(symbol,
                     securityResolution,
                     securityFillForward,
-                    extendedMarketHours,
+                    extendedMarketHours.Value,
                     isFilteredSubscription,
                     dataNormalizationMode: dataNormalizationMode.Value,
                     contractDepthOffset: (uint)contractDepthOffset);
@@ -2036,7 +2089,7 @@ namespace QuantConnect.Algorithm
                 configs = SubscriptionManager.SubscriptionDataConfigService.Add(symbol,
                    securityResolution,
                    securityFillForward,
-                   extendedMarketHours,
+                   extendedMarketHours.Value,
                    isFilteredSubscription,
                    contractDepthOffset: (uint)contractDepthOffset);
             }
@@ -2054,7 +2107,7 @@ namespace QuantConnect.Algorithm
                 {
                     var canonicalConfig = configs.First();
                     var universeSettingsResolution = resolution ?? UniverseSettings.Resolution;
-                    var settings = new UniverseSettings(universeSettingsResolution, leverage, fillForward, extendedMarketHours, UniverseSettings.MinimumTimeInUniverse)
+                    var settings = new UniverseSettings(universeSettingsResolution, leverage, fillForward.Value, extendedMarketHours.Value, UniverseSettings.MinimumTimeInUniverse)
                     {
                         Asynchronous = UniverseSettings.Asynchronous
                     };
@@ -2070,8 +2123,9 @@ namespace QuantConnect.Algorithm
                             GetResolution(symbol, resolution, null), isCanonical: false);
                         var continuousUniverseSettings = new UniverseSettings(settings)
                         {
-                            ExtendedMarketHours = extendedMarketHours,
-                            DataMappingMode = dataMappingMode ?? UniverseSettings.GetUniverseMappingModeOrDefault(symbol.SecurityType, symbol.ID.Market),
+                            ExtendedMarketHours = extendedMarketHours.Value,
+                            FillForward = fillForward.Value,
+                            DataMappingMode = GetDataMappingModeOrDefault(symbol, dataMappingMode),
                             DataNormalizationMode = dataNormalizationMode ?? UniverseSettings.GetUniverseNormalizationModeOrDefault(symbol.SecurityType),
                             ContractDepthOffset = (int)contractOffset,
                             SubscriptionDataTypes = dataTypes,
@@ -2096,10 +2150,71 @@ namespace QuantConnect.Algorithm
 
                     AddUniverse(universe);
                 }
+                else if (symbol.SecurityType == SecurityType.Future
+                    && UniverseManager.TryGetValue(ContinuousContractUniverse.CreateSymbol(symbol), out var continuousUniverse))
+                {
+                    var requestedDataMappingMode = dataMappingMode.HasValue ? GetDataMappingModeOrDefault(symbol, dataMappingMode) : (DataMappingMode?)null;
+                    WarnIfContinuousFutureSettingsIgnored(symbol, continuousUniverse.UniverseSettings, requestedDataMappingMode, dataNormalizationMode, (int)contractOffset);
+                }
                 return security;
             }
 
             return AddToUserDefinedUniverse(security, configs);
+        }
+
+        /// <summary>
+        /// Gets the requested or default data mapping mode for the given symbol, falling back to the market default if it is not available,
+        /// warning once per market when it does
+        /// </summary>
+        private DataMappingMode GetDataMappingModeOrDefault(Symbol symbol, DataMappingMode? dataMappingMode = null)
+        {
+            var requestedDataMappingMode = dataMappingMode ?? UniverseSettings.DataMappingMode;
+            if (symbol.SecurityType != SecurityType.Future || !symbol.IsCanonical() || requestedDataMappingMode.IsAvailableForFutureMarket(symbol.ID.Market))
+            {
+                return requestedDataMappingMode;
+            }
+
+            var fallbackDataMappingMode = UniverseSettings.GetUniverseMappingModeOrDefault(symbol.SecurityType, symbol.ID.Market);
+            if (_dataMappingModeFallbackWarnedMarkets.Add(symbol.ID.Market))
+            {
+                Debug($"Warning: {requestedDataMappingMode} data mapping mode is not available for {symbol.ID.Market.ToUpperInvariant()} futures, using {fallbackDataMappingMode} instead.");
+            }
+            return fallbackDataMappingMode;
+        }
+
+        /// <summary>
+        /// Warns once if a future is added again with continuous contract settings that differ from the existing ones, which are kept
+        /// </summary>
+        private void WarnIfContinuousFutureSettingsIgnored(Symbol symbol, UniverseSettings existingSettings, DataMappingMode? dataMappingMode,
+            DataNormalizationMode? dataNormalizationMode, int contractDepthOffset)
+        {
+            if (_ignoredContinuousFutureSettingsWarningSent)
+            {
+                return;
+            }
+
+            var ignoredSettings = new List<string>();
+            if (dataMappingMode.HasValue && dataMappingMode != existingSettings.DataMappingMode)
+            {
+                ignoredSettings.Add($"data mapping mode {dataMappingMode}");
+            }
+            if (dataNormalizationMode.HasValue && dataNormalizationMode != existingSettings.DataNormalizationMode)
+            {
+                ignoredSettings.Add($"normalization mode {dataNormalizationMode}");
+            }
+            if (contractDepthOffset != existingSettings.ContractDepthOffset)
+            {
+                ignoredSettings.Add($"contract depth offset {contractDepthOffset}");
+            }
+
+            if (ignoredSettings.Count > 0)
+            {
+                _ignoredContinuousFutureSettingsWarningSent = true;
+                var instructions = _locked
+                    ? "Remove it first to change its settings."
+                    : "Add it once, or remove and re-add it after Initialize.";
+                Debug($"Warning: {symbol} already added, ignoring {string.Join(", ", ignoredSettings)}. {instructions}");
+            }
         }
 
         /// <summary>
@@ -2130,7 +2245,7 @@ namespace QuantConnect.Algorithm
         /// <param name="leverage">The requested leverage for this equity. Default is set by <see cref="SecurityInitializer"/></param>
         /// <returns>The new <see cref="Option"/> security</returns>
         [DocumentationAttribute(AddingData)]
-        public Option AddOption(string underlying, Resolution? resolution = null, string market = null, bool fillForward = true, decimal leverage = Security.NullLeverage)
+        public Option AddOption(string underlying, Resolution? resolution = null, string market = null, bool? fillForward = null, decimal leverage = Security.NullLeverage)
         {
             market = GetMarket(market, underlying, SecurityType.Option);
 
@@ -2151,7 +2266,7 @@ namespace QuantConnect.Algorithm
         /// <returns>The new option security instance</returns>
         /// <exception cref="KeyNotFoundException"></exception>
         [DocumentationAttribute(AddingData)]
-        public Option AddOption(Symbol underlying, Resolution? resolution = null, string market = null, bool fillForward = true, decimal leverage = Security.NullLeverage)
+        public Option AddOption(Symbol underlying, Resolution? resolution = null, string market = null, bool? fillForward = null, decimal leverage = Security.NullLeverage)
         {
             return AddOption(underlying, null, resolution, market, fillForward, leverage);
         }
@@ -2171,7 +2286,7 @@ namespace QuantConnect.Algorithm
         /// <exception cref="KeyNotFoundException"></exception>
         [DocumentationAttribute(AddingData)]
         public Option AddOption(Symbol underlying, string targetOption, Resolution? resolution = null,
-            string market = null, bool fillForward = true, decimal leverage = Security.NullLeverage)
+            string market = null, bool? fillForward = null, decimal leverage = Security.NullLeverage)
         {
             var optionType = QuantConnect.Symbol.GetOptionTypeFromUnderlying(underlying);
 
@@ -2195,6 +2310,9 @@ namespace QuantConnect.Algorithm
                 canonicalSymbol = QuantConnect.Symbol.CreateCanonicalOption(underlying, targetOption, market, alias);
             }
 
+            WarnIfUnderlyingResolutionIsCoarser(canonicalSymbol,
+                SubscriptionManager.SubscriptionDataConfigService.GetSubscriptionDataConfigs(underlying), resolution);
+
             return (Option)AddSecurity(canonicalSymbol, resolution, fillForward, leverage);
         }
 
@@ -2214,7 +2332,7 @@ namespace QuantConnect.Algorithm
         /// <returns>The new <see cref="Future"/> security</returns>
         [DocumentationAttribute(AddingData)]
         public Future AddFuture(string ticker, Resolution? resolution = null, string market = null,
-            bool fillForward = true, decimal leverage = Security.NullLeverage, bool extendedMarketHours = false,
+            bool? fillForward = null, decimal leverage = Security.NullLeverage, bool? extendedMarketHours = null,
             DataMappingMode? dataMappingMode = null, DataNormalizationMode? dataNormalizationMode = null, int contractDepthOffset = 0)
         {
             market = GetMarket(market, ticker, SecurityType.Future);
@@ -2282,7 +2400,7 @@ namespace QuantConnect.Algorithm
         /// <param name="leverage">The leverage to apply to the option contract</param>
         /// <param name="extendedMarketHours">Use extended market hours data</param>
         /// <returns>Option security</returns>
-        /// <exception cref="ArgumentException">Symbol is canonical (i.e. a generic Symbol returned from <see cref="AddFuture"/> or <see cref="AddOption(string, Resolution?, string, bool, decimal)"/>)</exception>
+        /// <exception cref="ArgumentException">Symbol is canonical (i.e. a generic Symbol returned from <see cref="AddFuture"/> or <see cref="AddOption(string, Resolution?, string, bool?, decimal)"/>)</exception>
         [DocumentationAttribute(AddingData)]
         public Option AddFutureOptionContract(Symbol symbol, Resolution? resolution = null, bool fillForward = true,
             decimal leverage = Security.NullLeverage, bool extendedMarketHours = false)
@@ -2307,7 +2425,24 @@ namespace QuantConnect.Algorithm
 
         public IndexOption AddIndexOption(string underlying, Resolution? resolution = null, string market = null, bool fillForward = true)
         {
-            return AddIndexOption(underlying, null, resolution, market, fillForward);
+            string targetOption = null;
+            // Some non-standard index options, like the weekly SPXW, are options on an index (SPX) but have their own ticker.
+            // If one of those option tickers is provided as the underlying, e.g. AddIndexOption("SPXW"), map it to the
+            // actual underlying index and use the provided ticker as the target option. Otherwise a data-less index security
+            // would be created and used as the underlying of the option contracts, which would never get a price
+            var underlyingTicker = IndexOptionSymbol.MapToUnderlying(underlying);
+            if (!underlyingTicker.Equals(underlying, StringComparison.InvariantCultureIgnoreCase))
+            {
+                if (!_indexOptionTickerAsUnderlyingWarningSent)
+                {
+                    _indexOptionTickerAsUnderlyingWarningSent = true;
+                    Debug($"Warning: '{underlying}' is an index option ticker, using index '{underlyingTicker}' as the underlying and '{underlying}' as the target option.");
+                }
+                targetOption = underlying;
+                underlying = underlyingTicker;
+            }
+
+            return AddIndexOption(underlying, targetOption, resolution, market, fillForward);
         }
 
         /// <summary>
@@ -2379,6 +2514,26 @@ namespace QuantConnect.Algorithm
         }
 
         /// <summary>
+        /// Warns once if the option resolution is finer than the existing underlying subscription,
+        /// since the option pricing models would then use a stale underlying price
+        /// </summary>
+        private void WarnIfUnderlyingResolutionIsCoarser(Symbol option, List<SubscriptionDataConfig> underlyingConfigs, Resolution? optionResolution)
+        {
+            if (_optionUnderlyingResolutionWarningSent || underlyingConfigs.Count == 0)
+            {
+                return;
+            }
+
+            var resolution = optionResolution ?? UniverseSettings.Resolution;
+            var underlyingResolution = underlyingConfigs.GetHighestResolution();
+            if (underlyingResolution > resolution)
+            {
+                Debug($"Warning: {Messages.QCAlgorithm.OptionUnderlyingResolutionIsCoarser(option, resolution, underlyingResolution)}");
+                _optionUnderlyingResolutionWarningSent = true;
+            }
+        }
+
+        /// <summary>
         /// Creates and adds a new single <see cref="Option"/> contract to the algorithm
         /// </summary>
         /// <param name="symbol">The option contract symbol</param>
@@ -2433,6 +2588,8 @@ namespace QuantConnect.Algorithm
                     }
                 }
             }
+
+            WarnIfUnderlyingResolutionIsCoarser(symbol, underlyingConfigs, resolution);
 
             var configs = SubscriptionManager.SubscriptionDataConfigService.Add(symbol, resolution, fillForward, extendedMarketHours,
                 dataNormalizationMode: DataNormalizationMode.Raw);
@@ -2525,7 +2682,7 @@ namespace QuantConnect.Algorithm
         /// </summary>
         /// <param name="ticker">The crypto ticker symbol/param>
         /// <param name="resolution">The <see cref="Resolution"/> of market data, Tick, Second, Minute, Hour, or Daily. Default is <see cref="Resolution.Minute"/></param>
-        /// <param name="market">The The crypto trading market, <seealso cref="Market"/>. Default value is null and looked up using <see cref="IBrokerageModel.DefaultMarkets"/> in <see cref="AddSecurity{T}"/></param>
+        /// <param name="market">The crypto trading market, <seealso cref="Market"/>. Default value is null and looked up using <see cref="IBrokerageModel.DefaultMarkets"/> in <see cref="AddSecurity{T}"/></param>
         /// <param name="fillForward">If true, returns the last available data even if none in that timeslice. Default is <value>true</value></param>
         /// <param name="leverage">The requested leverage for this crypto. Default is set by <see cref="SecurityInitializer"/></param>
         /// <returns>The new <see cref="Crypto"/> security</returns>
@@ -2540,7 +2697,7 @@ namespace QuantConnect.Algorithm
         /// </summary>
         /// <param name="ticker">The crypto future ticker symbol</param>
         /// <param name="resolution">The <see cref="Resolution"/> of market data, Tick, Second, Minute, Hour, or Daily. Default is <see cref="Resolution.Minute"/></param>
-        /// <param name="market">The The crypto future trading market, <seealso cref="Market"/>. Default value is null and looked up using <see cref="IBrokerageModel.DefaultMarkets"/> in <see cref="AddSecurity{T}"/></param>
+        /// <param name="market">The crypto future trading market, <seealso cref="Market"/>. Default value is null and looked up using <see cref="IBrokerageModel.DefaultMarkets"/> in <see cref="AddSecurity{T}"/></param>
         /// <param name="fillForward">If true, returns the last available data even if none in that timeslice. Default is <value>true</value></param>
         /// <param name="leverage">The requested leverage for this crypto future. Default is set by <see cref="SecurityInitializer"/></param>
         /// <returns>The new <see cref="CryptoFuture"/> security</returns>
@@ -3119,7 +3276,7 @@ namespace QuantConnect.Algorithm
         /// <summary>
         /// Event invocator for the <see cref="InsightsGenerated"/> event
         /// </summary>
-        /// <param name="insights">The collection of insights generaed at the current time step</param>
+        /// <param name="insights">The collection of insights generated at the current time step</param>
         [DocumentationAttribute(AlgorithmFramework)]
         private void OnInsightsGenerated(Insight[] insights)
         {
@@ -3163,7 +3320,8 @@ namespace QuantConnect.Algorithm
         [DocumentationAttribute(MachineLearning)]
         public void SetObjectStore(IObjectStore objectStore)
         {
-            ObjectStore = new ObjectStore(objectStore);
+            // an already wrapped store, like the Python one, is used as is
+            ObjectStore = objectStore as ObjectStore ?? new ObjectStore(objectStore, Debug);
         }
 
         /// <summary>
@@ -3379,7 +3537,7 @@ namespace QuantConnect.Algorithm
         [DocumentationAttribute(SecuritiesAndPortfolio)]
         public Fundamental Fundamentals(Symbol symbol)
         {
-            return new Fundamental(Time, symbol) { EndTime = Time };
+            return Fundamental.ForDate(Time, symbol);
         }
 
         /// <summary>
@@ -3440,7 +3598,8 @@ namespace QuantConnect.Algorithm
             foreach (var (symbol, contracts) in optionChainsData)
             {
                 var symbolProperties = SymbolPropertiesDatabase.GetSymbolProperties(symbol.ID.Market, symbol, symbol.SecurityType, AccountCurrency);
-                var optionChain = new OptionChain(symbol, GetTimeInExchangeTimeZone(symbol).Date, contracts, symbolProperties, flatten);
+                var exchangeHours = MarketHoursDatabase.GetExchangeHours(symbol.ID.Market, symbol, symbol.SecurityType);
+                var optionChain = new OptionChain(symbol, UtcTime.ConvertFromUtc(exchangeHours.TimeZone).Date, contracts, symbolProperties, exchangeHours, flatten);
                 chains.Add(symbol, optionChain);
             }
 
@@ -3776,6 +3935,15 @@ namespace QuantConnect.Algorithm
             if (_statisticsService == null)
             {
                 _statisticsService = statisticsService;
+
+                if (_pendingSummaryStatistics != null)
+                {
+                    foreach (var (name, value) in _pendingSummaryStatistics)
+                    {
+                        _statisticsService.SetSummaryStatistic(name, value);
+                    }
+                    _pendingSummaryStatistics = null;
+                }
             }
         }
 
@@ -3815,7 +3983,7 @@ namespace QuantConnect.Algorithm
 
         private string FormatLog(string message)
         {
-            return $"{Time.ToStringInvariant(DateFormat.UI)} {message}";
+            return message.PrefixWithAlgorithmTime(Time);
         }
     }
 }

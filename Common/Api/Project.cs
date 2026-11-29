@@ -27,7 +27,7 @@ namespace QuantConnect.Api
         /// User ID
         /// </summary>
         [JsonProperty(PropertyName = "uid")]
-        public int Uid { get; set; }
+        public int? Uid { get; set; }
 
         /// <summary>
         /// Indicate if the user have live control
@@ -46,7 +46,7 @@ namespace QuantConnect.Api
         /// The user public ID
         /// </summary>
         [JsonProperty(PropertyName = "publicId")]
-        public string PublicId {  get; set; }
+        public string PublicId { get; set; }
 
         /// <summary>
         /// The url of the user profile image
@@ -119,7 +119,7 @@ namespace QuantConnect.Api
         /// The chart name
         /// </summary>
         [JsonProperty(PropertyName = "chartName")]
-        public string ChartName { get; set;}
+        public string ChartName { get; set; }
 
         /// <summary>
         /// Width of the chart
@@ -228,6 +228,12 @@ namespace QuantConnect.Api
         /// </summary>
         [JsonProperty(PropertyName = "value")]
         public string Value { get; set; }
+
+        /// <summary>
+        /// Name of parameter in the {"key": key, "value": value} format
+        /// </summary>
+        [JsonProperty(PropertyName = "key")]
+        private string Key { set { Name = value ?? Name; } }
     }
 
     /// <summary>
@@ -328,7 +334,7 @@ namespace QuantConnect.Api
         /// <summary>
         /// Configuration of the backtest view grid
         /// </summary>
-        [JsonProperty(PropertyName = "grid" )]
+        [JsonProperty(PropertyName = "grid")]
         public Grid Grid { get; set; }
 
         /// <summary>
@@ -365,7 +371,7 @@ namespace QuantConnect.Api
         /// Indicates if the project is running or not
         /// </summary>
         [JsonProperty(PropertyName = "codeRunning")]
-        public bool CodeRunning {  get; set; }
+        public bool CodeRunning { get; set; }
 
         /// <summary>
         /// LEAN environment of the project running on
@@ -378,6 +384,12 @@ namespace QuantConnect.Api
         /// </summary>
         [JsonProperty(PropertyName = "encryptionKey")]
         public EncryptionKey EncryptionKey { get; set; }
+
+        /// <summary>
+        /// The maximum file length allowed in the project
+        /// </summary>
+        [JsonProperty(PropertyName = "maxFileSize")]
+        public int MaxFileSize { get; set; }
     }
 
     /// <summary>

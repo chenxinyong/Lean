@@ -14,10 +14,17 @@
 */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using Moq;
+using Moq.Protected;
 using Newtonsoft.Json;
 using NodaTime;
 using NUnit.Framework;
@@ -31,6 +38,7 @@ using QuantConnect.Data.Fundamental;
 using QuantConnect.Data.Market;
 using QuantConnect.Data.UniverseSelection;
 using QuantConnect.Indicators;
+using QuantConnect.Interfaces;
 using QuantConnect.Lean.Engine.DataFeeds;
 using QuantConnect.Lean.Engine.HistoricalData;
 using QuantConnect.Orders;
@@ -40,6 +48,8 @@ using QuantConnect.Python;
 using QuantConnect.Scheduling;
 using QuantConnect.Securities;
 using QuantConnect.Tests.Brokerages;
+using QuantConnect.Tests.Engine.DataFeeds;
+using QuantConnect.Util;
 
 namespace QuantConnect.Tests.Common.Util
 {
@@ -53,6 +63,138 @@ namespace QuantConnect.Tests.Common.Util
             var parsed = uint.Parse(saleCondition, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
             var enums = Extensions.GetFlags<TradeConditionFlags>(parsed).ToArray();
             Assert.AreEqual(expected, enums);
+        }
+
+        // GOOGL traded as GOOG until 2014-04-02 and as GOOGL from 2014-04-03, New York time
+        [TestCase("Pacific/Honolulu", "2014-04-03 08:00", false, false, "GOOGL", "GOOGL")]
+        [TestCase("Asia/Tokyo", "2014-04-02 16:00", false, false, "GOOG", "GOOG")]
+        [TestCase("America/New_York", "2014-04-03 14:00", false, false, "GOOG", "GOOGL")]
+        [TestCase("America/New_York", "2014-04-02 18:00", false, false, "GOOG", "GOOG")]
+        [TestCase("America/New_York", "2014-04-03 14:00", true, true, "GOOGL", "GOOGL")]
+        [TestCase("America/New_York", "2014-04-03 14:00", true, true, "GOOG", "GOOGL")]
+        public void GetOrAddUnrequestedSecurityMapsOptionsOnTheUnderlyingExchangesCurrentDate(string timeZone, string utcNow, bool liveMode,
+            bool warmingUp, string underlyingTicker, string expectedUnderlyingTicker)
+        {
+            // the map file provider is looked up in the composer, which another test can reset
+            if (Composer.Instance.GetPart<IMapFileProvider>() == null)
+            {
+                Composer.Instance.AddPart(TestGlobals.MapFileProvider);
+            }
+            SymbolCache.Clear();
+            try
+            {
+                var googl = Symbol.Create("GOOGL", SecurityType.Equity, Market.USA);
+                var currentGoog = Symbol.Create("GOOG", SecurityType.Equity, Market.USA);
+                var option = Symbol.CreateOption(new Symbol(googl.ID, underlyingTicker), Market.USA, OptionStyle.American, OptionRight.Call,
+                    100m, new DateTime(2050, 1, 21));
+
+                var algorithm = new AlgorithmStub();
+                algorithm.SetTimeZone(timeZone);
+                algorithm.SetLiveMode(liveMode);
+                algorithm.SetDateTime(Parse.DateTime(utcNow));
+                if (warmingUp)
+                {
+                    algorithm.SetWarmUp(TimeSpan.FromDays(1));
+                    algorithm.PostInitialize();
+                    Assert.IsTrue(algorithm.IsWarmingUp);
+                }
+                if (expectedUnderlyingTicker == "GOOGL")
+                {
+                    Assert.AreEqual(currentGoog.ID, algorithm.AddEquity("GOOG").Symbol.ID);
+                }
+
+                Assert.IsTrue(algorithm.GetOrAddUnrequestedSecurity(option, out var security));
+
+                Assert.AreEqual(option.ID, security.Symbol.ID);
+                Assert.AreEqual(googl.ID, security.Symbol.Underlying.ID);
+                Assert.AreEqual(expectedUnderlyingTicker, security.Symbol.Underlying.Value);
+                Assert.AreEqual(googl.ID, SymbolCache.GetSymbol(expectedUnderlyingTicker).ID);
+                if (expectedUnderlyingTicker == "GOOGL")
+                {
+                    // the old ticker still resolves to the security trading under it today
+                    Assert.AreEqual(currentGoog.ID, SymbolCache.GetSymbol("GOOG").ID);
+                    Assert.AreEqual(currentGoog.ID, algorithm.AddEquity("GOOG").Symbol.ID);
+                }
+            }
+            finally
+            {
+                SymbolCache.Clear();
+            }
+        }
+
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(6)]
+        public void GetConsumingEnumerableOrNullReturnsEveryItem(int count)
+        {
+            using var collection = new BlockingCollection<int>();
+            var expected = Enumerable.Range(0, count).ToList();
+            expected.ForEach(collection.Add);
+            collection.CompleteAdding();
+
+            var items = collection.GetConsumingEnumerableOrNull();
+
+            Assert.IsNotNull(items);
+            CollectionAssert.AreEqual(expected, items.ToList());
+        }
+
+        [Test]
+        public void GetConsumingEnumerableOrNullReturnsNullWhenCompletedWithoutItems()
+        {
+            using var collection = new BlockingCollection<int>();
+            collection.CompleteAdding();
+
+            Assert.IsNull(collection.GetConsumingEnumerableOrNull());
+        }
+
+        [Test]
+        public void GetConsumingEnumerableOrNullWaitsForTheProducer()
+        {
+            using var collection = new BlockingCollection<int>();
+            var producer = Task.Run(() =>
+            {
+                Thread.Sleep(100);
+                collection.Add(1);
+                Thread.Sleep(100);
+                collection.Add(2);
+                collection.Add(3);
+                collection.CompleteAdding();
+            });
+
+            var items = collection.GetConsumingEnumerableOrNull();
+
+            Assert.IsNotNull(items);
+            CollectionAssert.AreEqual(new[] { 1, 2, 3 }, items.ToList());
+            Assert.IsTrue(producer.Wait(TimeSpan.FromSeconds(5)));
+        }
+
+        [Test]
+        public void GetConsumingEnumerableOrNullWaitsForTheProducerToCompleteWithoutItems()
+        {
+            using var collection = new BlockingCollection<int>();
+            var producer = Task.Run(() =>
+            {
+                Thread.Sleep(100);
+                collection.CompleteAdding();
+            });
+
+            Assert.IsNull(collection.GetConsumingEnumerableOrNull());
+            Assert.IsTrue(producer.Wait(TimeSpan.FromSeconds(5)));
+        }
+
+        [TestCase(Market.CME, DataMappingMode.OpenInterest, DataMappingMode.OpenInterest)]
+        [TestCase(Market.CME, DataMappingMode.OpenInterestAnnual, DataMappingMode.OpenInterestAnnual)]
+        [TestCase(Market.EUREX, DataMappingMode.OpenInterest, DataMappingMode.LastTradingDay)]
+        [TestCase(Market.HKFE, DataMappingMode.OpenInterest, DataMappingMode.LastTradingDay)]
+        [TestCase(Market.ICE, DataMappingMode.OpenInterest, DataMappingMode.LastTradingDay)]
+        [TestCase(Market.KRX, DataMappingMode.OpenInterest, DataMappingMode.LastTradingDay)]
+        [TestCase(Market.KRX, DataMappingMode.OpenInterestAnnual, DataMappingMode.LastTradingDay)]
+        [TestCase(Market.KRX, DataMappingMode.FirstDayMonth, DataMappingMode.FirstDayMonth)]
+        public void GetUniverseMappingModeOrDefault(string market, DataMappingMode settingsMode, DataMappingMode expected)
+        {
+            var settings = new UniverseSettings(Resolution.Daily, 1, true, false, TimeSpan.Zero) { DataMappingMode = settingsMode };
+
+            Assert.AreEqual(expected, settings.GetUniverseMappingModeOrDefault(SecurityType.Future, market));
         }
 
         [TestCase("tt", "", "tt")]
@@ -91,6 +233,43 @@ namespace QuantConnect.Tests.Common.Util
             if (count == 2)
             {
                 Assert.AreEqual(20, result[1].Property);
+            }
+        }
+
+        [Test]
+        public void EditorBrowsableNeverExtensionMethodsAreNotBoundToPythonInstances()
+        {
+            var order = new MarketOrder(Symbols.SPY, 100, DateTime.UtcNow);
+            var config = new SubscriptionDataConfig(typeof(TradeBar), Symbols.SPY, Resolution.Minute, TimeZones.NewYork,
+                TimeZones.NewYork, true, true, false);
+
+            using (Py.GIL())
+            {
+                var module = PyModule.FromString("testModule",
+                    @"
+from AlgorithmImports import *
+
+def check(symbol: Symbol, order: Order, config: SubscriptionDataConfig):
+    hidden = (hasattr(symbol, 'requires_mapping'), hasattr(order, 'try_get_contingent_orders'), hasattr(config, 'ticker_should_be_mapped'))
+    visible = (hasattr(order, 'is_contingent'), order.is_contingent(), OrderStatus.FILLED.is_open())
+    static_forms = (Extensions.requires_mapping(symbol), SubscriptionDataConfigExtensions.ticker_should_be_mapped(config))
+    return hidden, visible, static_forms
+");
+
+                dynamic check = module.GetAttr("check");
+                var result = check(Symbols.SPY, order, config);
+
+                // hidden extensions are not bound to the instance
+                Assert.IsFalse((bool)result[0][0]);
+                Assert.IsFalse((bool)result[0][1]);
+                Assert.IsFalse((bool)result[0][2]);
+                // the other extensions are
+                Assert.IsTrue((bool)result[1][0]);
+                Assert.IsFalse((bool)result[1][1]);
+                Assert.IsFalse((bool)result[1][2]);
+                // the static forms still work
+                Assert.AreEqual(Symbols.SPY.RequiresMapping(), (bool)result[2][0]);
+                Assert.AreEqual(config.TickerShouldBeMapped(), (bool)result[2][1]);
             }
         }
 
@@ -514,7 +693,7 @@ namespace QuantConnect.Tests.Common.Util
         public void SeriesIsNotEmpty()
         {
             var series = new Series("SadSeries")
-                { Values = new List<ISeriesPoint> { new ChartPoint(1, 1) } };
+            { Values = new List<ISeriesPoint> { new ChartPoint(1, 1) } };
 
             Assert.IsFalse(series.IsEmpty());
         }
@@ -535,17 +714,17 @@ namespace QuantConnect.Tests.Common.Util
         public void ChartIsEmptyWithEmptySeries()
         {
             Assert.IsTrue((new Chart("HappyChart")
-                { Series = new Dictionary<string, BaseSeries> { { "SadSeries", new Series("SadSeries") } }}).IsEmpty());
+            { Series = new Dictionary<string, BaseSeries> { { "SadSeries", new Series("SadSeries") } } }).IsEmpty());
         }
 
         [Test]
         public void ChartIsNotEmptyWithNonEmptySeries()
         {
             var series = new Series("SadSeries")
-                { Values = new List<ISeriesPoint> { new ChartPoint(1, 1) } };
+            { Values = new List<ISeriesPoint> { new ChartPoint(1, 1) } };
 
             Assert.IsFalse((new Chart("HappyChart")
-                { Series = new Dictionary<string, BaseSeries> { { "SadSeries", series } } }).IsEmpty());
+            { Series = new Dictionary<string, BaseSeries> { { "SadSeries", series } } }).IsEmpty());
         }
 
         [Test]
@@ -579,7 +758,7 @@ namespace QuantConnect.Tests.Common.Util
         [Test]
         public void GetBetterTypeNameHandlesRecursiveGenericTypes()
         {
-            var type = typeof (Dictionary<List<int>, Dictionary<int, string>>);
+            var type = typeof(Dictionary<List<int>, Dictionary<int, string>>);
             const string expected = "Dictionary<List<Int32>, Dictionary<Int32, String>>";
             var actual = type.GetBetterTypeName();
             Assert.AreEqual(expected, actual);
@@ -1011,7 +1190,7 @@ namespace QuantConnect.Tests.Common.Util
         }
 
         [Test]
-        public void ConvertsNegavtiveOneNumberDecimalFromString()
+        public void ConvertsNegativeOneNumberDecimalFromString()
         {
             const string input = "-1.45678";
             var value = input.ToDecimal();
@@ -1048,7 +1227,7 @@ namespace QuantConnect.Tests.Common.Util
         [Test]
         public void ConvertsDictionaryFromString()
         {
-            var expected = new Dictionary<string, int> {{"a", 1}, {"b", 2}};
+            var expected = new Dictionary<string, int> { { "a", 1 }, { "b", 2 } };
             var input = JsonConvert.SerializeObject(expected);
             var actual = input.ConvertTo<Dictionary<string, int>>();
             CollectionAssert.AreEqual(expected, actual);
@@ -1058,8 +1237,8 @@ namespace QuantConnect.Tests.Common.Util
         public void DictionaryAddsItemToExistsList()
         {
             const int key = 0;
-            var list = new List<int> {1, 2};
-            var dictionary = new Dictionary<int, List<int>> {{key, list}};
+            var list = new List<int> { 1, 2 };
+            var dictionary = new Dictionary<int, List<int>> { { key, list } };
             Extensions.Add(dictionary, key, 3);
             Assert.AreEqual(3, list.Count);
             Assert.AreEqual(3, list[2]);
@@ -1088,7 +1267,7 @@ namespace QuantConnect.Tests.Common.Util
         [Test]
         public void SafeDecimalCastRespectsUpperBound()
         {
-            var input = (double) decimal.MaxValue;
+            var input = (double)decimal.MaxValue;
             var output = input.SafeDecimalCast();
             Assert.AreEqual(decimal.MaxValue, output);
         }
@@ -1096,7 +1275,7 @@ namespace QuantConnect.Tests.Common.Util
         [Test]
         public void SafeDecimalCastRespectsLowerBound()
         {
-            var input = (double) decimal.MinValue;
+            var input = (double)decimal.MinValue;
             var output = input.SafeDecimalCast();
             Assert.AreEqual(decimal.MinValue, output);
         }
@@ -1408,9 +1587,9 @@ class Test(PythonData):
             using (Py.GIL())
             {
                 var tradebarSelectorPyObject = Field.Volume.ToPython();
-                var quotebatSelectorPyObject = Field.BidClose.ToPython();
+                var quotebarSelectorPyObject = Field.BidClose.ToPython();
                 var tradebarResult = tradebarSelectorPyObject.TryAs<Func<IBaseData, decimal>>(out var tradebarCSharpSelector);
-                var quotebarResult = quotebatSelectorPyObject.TryAs<Func<IBaseData, decimal>>(out var quotebarCSharpSelector);
+                var quotebarResult = quotebarSelectorPyObject.TryAs<Func<IBaseData, decimal>>(out var quotebarCSharpSelector);
                 Assert.IsTrue(tradebarResult);
                 Assert.IsTrue(quotebarResult);
                 Assert.IsTrue(ReferenceEquals(Field.Volume, tradebarCSharpSelector));
@@ -1445,14 +1624,12 @@ class Test(PythonData):
         [Test]
         public void PyObjectTryConvertToNonDelegateFail()
         {
-            int action;
-
             using (Py.GIL())
             {
                 using var locals = new PyDict();
                 PythonEngine.Exec("def raise_number(a, b): raise ValueError(a * b)", null, locals);
                 var pyObject = locals.GetItem("raise_number");
-                Assert.IsFalse(pyObject.TryAs(out action));
+                Assert.IsFalse(pyObject.TryAs(out int _));
             }
         }
 
@@ -1639,7 +1816,7 @@ class TestPythonDerivedClass(PythonData):
         [Test]
         public void BatchByDoesNotDropItems()
         {
-            var list = new List<int> {1, 2, 3, 4, 5};
+            var list = new List<int> { 1, 2, 3, 4, 5 };
             var by2 = list.BatchBy(2).ToList();
             Assert.AreEqual(3, by2.Count);
             Assert.AreEqual(2, by2[0].Count);
@@ -1786,7 +1963,7 @@ class TestPythonDerivedClass(PythonData):
                     TestGlobals.DataCacheProvider,
                     TestGlobals.MapFileProvider,
                     TestGlobals.FactorFileProvider,
-                    (_) => {},
+                    (_) => { },
                     false,
                     new DataPermissionManager(),
                     algo.ObjectStore,
@@ -1845,8 +2022,8 @@ class TestPythonDerivedClass(PythonData):
         [Test]
         public void ListEquals()
         {
-            var left = new[] {1, 2, 3};
-            var right = new[] {1, 2, 3};
+            var left = new[] { 1, 2, 3 };
+            var right = new[] { 1, 2, 3 };
             Assert.IsTrue(left.ListEquals(right));
 
             right[2] = 4;
@@ -1856,10 +2033,10 @@ class TestPythonDerivedClass(PythonData):
         [Test]
         public void GetListHashCode()
         {
-            var ints1 = new[] {1, 2, 3};
-            var ints2 = new[] {1, 3, 2};
-            var longs = new[] {1L, 2L, 3L};
-            var decimals = new[] {1m, 2m, 3m};
+            var ints1 = new[] { 1, 2, 3 };
+            var ints2 = new[] { 1, 3, 2 };
+            var longs = new[] { 1L, 2L, 3L };
+            var decimals = new[] { 1m, 2m, 3m };
 
             // ordering dependent
             Assert.AreNotEqual(ints1.GetListHashCode(), ints2.GetListHashCode());
@@ -1872,7 +2049,7 @@ class TestPythonDerivedClass(PythonData):
             Assert.AreEqual(ints1.GetListHashCode(), longs.GetListHashCode());
 
             // deterministic
-            Assert.AreEqual(ints1.GetListHashCode(), new[] {1, 2, 3}.GetListHashCode());
+            Assert.AreEqual(ints1.GetListHashCode(), new[] { 1, 2, 3 }.GetListHashCode());
         }
 
         [Test]
@@ -1998,7 +2175,7 @@ def select_symbol(fundamental):
         }
 
         [TestCase(Futures.Indices.SP500EMini, "2023/11/16", 1)]
-        [TestCase(Futures.Metals.Gold,"2023/11/16", 0, Description = "The startDateTime is not mapped")]
+        [TestCase(Futures.Metals.Gold, "2023/11/16", 0, Description = "The startDateTime is not mapped")]
         public void GetHistoricalFutureSymbolNamesByDateRequest(string ticker, DateTime expiryTickerDate, int expectedAmount)
         {
             var futureSymbol = Symbols.CreateFutureSymbol(ticker, expiryTickerDate);
@@ -2010,7 +2187,7 @@ def select_symbol(fundamental):
         }
 
         [TestCaseSource(nameof(GetPythonPropertyOfACustomIndicatorWorksTestCases))]
-        public void GetPythonPropertyOfACustomIndicatorWorks(string stringModule,string propertyName, bool implementsProperty, bool expectedPropertyValue)
+        public void GetPythonPropertyOfACustomIndicatorWorks(string stringModule, string propertyName, bool implementsProperty, bool expectedPropertyValue)
         {
             using (Py.GIL())
             {
@@ -2157,6 +2334,114 @@ def get_enum_string(value):
             Assert.AreEqual(original.Name, deserialized.Name);
             Assert.AreEqual(original.Date, deserialized.Date);
             Assert.AreEqual(original.Amount, deserialized.Amount);
+        }
+
+        [Test]
+        public void TryDownloadDataDeserializesToCorrectType()
+        {
+            var json = "{\"Open\": 10.5, \"High\": 12.0, \"Low\": 9.5, \"Close\": 11.0}";
+            using var client = MockClient(json, HttpStatusCode.OK);
+
+            bool success = client.TryDownloadData<Bar>("http://test.com", out var bar, out _);
+
+            Assert.IsTrue(success);
+            Assert.AreEqual(10.5m, bar.Open);
+            Assert.AreEqual(12.0m, bar.High);
+            Assert.AreEqual(9.5m, bar.Low);
+            Assert.AreEqual(11.0m, bar.Close);
+        }
+
+        [TestCase("{\"Sucess\": true}")]
+        [TestCase("Plain text response")]
+        public void TryDownloadDataReturnsRawResponseWhenTypeIsString(string json)
+        {
+            using var client = MockClient(json, HttpStatusCode.OK);
+
+            bool success1 = client.TryDownloadData<string>("http://test.com", out var result1, out _);
+            bool success2 = client.TryDownloadData("http://test.com", out var result2, out _);
+
+            Assert.IsTrue(success1 && success2);
+            Assert.AreEqual(json, result1);
+            Assert.AreEqual(json, result2);
+        }
+
+        [Test]
+        public void TryDownloadDataHandlesNetworkError()
+        {
+            var handlerMock = new Mock<HttpMessageHandler>();
+            handlerMock
+               .Protected()
+               .Setup<Task<HttpResponseMessage>>(
+                  "SendAsync",
+                  ItExpr.IsAny<HttpRequestMessage>(),
+                  ItExpr.IsAny<CancellationToken>())
+               .ThrowsAsync(new HttpRequestException("Network connection failed!"));
+
+            using var client = new HttpClient(handlerMock.Object);
+
+            bool success = client.TryDownloadData<Bar>("http://test.com", out var result, out var statusCode);
+
+            Assert.IsFalse(success);
+            Assert.IsNull(result);
+            Assert.IsNull(statusCode);
+        }
+
+        private static HttpClient MockClient(string content, HttpStatusCode code)
+        {
+            var handlerMock = new Mock<HttpMessageHandler>();
+
+            handlerMock
+               .Protected()
+               .Setup<Task<HttpResponseMessage>>(
+                  "SendAsync",
+                  ItExpr.IsAny<HttpRequestMessage>(),
+                  ItExpr.IsAny<CancellationToken>())
+               .Returns(() => Task.FromResult(new HttpResponseMessage
+               {
+                   StatusCode = code,
+                   Content = new StringContent(content),
+               }));
+
+            return new HttpClient(handlerMock.Object);
+        }
+
+        private static TestCaseData[] MirrorOptionTestCases
+        {
+            get
+            {
+                var spy = Symbol.Create("SPY", SecurityType.Equity, Market.USA);
+                var spx = Symbol.Create("SPX", SecurityType.Index, Market.USA);
+
+                var strike = 100m;
+                var expiry = new DateTime(2021, 1, 1);
+
+                var spyCall = Symbol.CreateOption(spy, Market.USA, OptionStyle.American, OptionRight.Call, strike, expiry);
+                var spyPut = Symbol.CreateOption(spy, Market.USA, OptionStyle.American, OptionRight.Put, strike, expiry);
+
+                var spxCall = Symbol.CreateOption(spx, Market.USA, OptionStyle.European, OptionRight.Call, strike, expiry);
+                var spxPut = Symbol.CreateOption(spx, Market.USA, OptionStyle.European, OptionRight.Put, strike, expiry);
+
+                var spxwCall = Symbol.CreateOption(spx, "SPXW", Market.USA, OptionStyle.European, OptionRight.Call, strike, expiry);
+                var spxwPut = Symbol.CreateOption(spx, "SPXW", Market.USA, OptionStyle.European, OptionRight.Put, strike, expiry);
+
+                return new[]
+                {
+                    new TestCaseData(spyCall).Returns(spyPut),
+                    new TestCaseData(spyPut).Returns(spyCall),
+
+                    new TestCaseData(spxCall).Returns(spxPut),
+                    new TestCaseData(spxPut).Returns(spxCall),
+
+                    new TestCaseData(spxwCall).Returns(spxwPut),
+                    new TestCaseData(spxwPut).Returns(spxwCall),
+                };
+            }
+        }
+
+        [TestCaseSource(nameof(MirrorOptionTestCases))]
+        public Symbol GetsCorrectMirrorOption(Symbol optionSymbol)
+        {
+            return optionSymbol.GetMirrorOptionSymbol();
         }
 
         private PyObject ConvertToPyObject(object value)

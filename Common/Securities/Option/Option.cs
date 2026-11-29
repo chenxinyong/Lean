@@ -57,13 +57,15 @@ namespace QuantConnect.Securities.Option
         /// <param name="currencyConverter">Currency converter used to convert <see cref="CashAmount"/>
         /// instances into units of the account currency</param>
         /// <param name="registeredTypes">Provides all data types registered in the algorithm</param>
+        /// <param name="priceModelProvider">The option price model provider</param>
         /// <remarks>Used in testing</remarks>
         public Option(SecurityExchangeHours exchangeHours,
             SubscriptionDataConfig config,
             Cash quoteCurrency,
             OptionSymbolProperties symbolProperties,
             ICurrencyConverter currencyConverter,
-            IRegisteredSecurityDataTypesProvider registeredTypes)
+            IRegisteredSecurityDataTypesProvider registeredTypes,
+            IOptionPriceModelProvider priceModelProvider = null)
             : this(config.Symbol,
                 quoteCurrency,
                 symbolProperties,
@@ -80,7 +82,8 @@ namespace QuantConnect.Securities.Option
                 new SecurityPriceVariationModel(),
                 currencyConverter,
                 registeredTypes,
-                null)
+                null,
+                priceModelProvider)
         {
             AddData(config);
             SetDataNormalizationMode(DataNormalizationMode.Raw);
@@ -98,6 +101,7 @@ namespace QuantConnect.Securities.Option
         /// <param name="registeredTypes">Provides all data types registered in the algorithm</param>
         /// <param name="securityCache">Cache to store security information</param>
         /// <param name="underlying">Future underlying security</param>
+        /// <param name="priceModelProvider">The option price model provider</param>
         public Option(Symbol symbol,
             SecurityExchangeHours exchangeHours,
             Cash quoteCurrency,
@@ -105,8 +109,9 @@ namespace QuantConnect.Securities.Option
             ICurrencyConverter currencyConverter,
             IRegisteredSecurityDataTypesProvider registeredTypes,
             SecurityCache securityCache,
-            Security underlying)
-           : this(symbol,
+            Security underlying,            
+            IOptionPriceModelProvider priceModelProvider = null)
+           : this (symbol,
                quoteCurrency,
                symbolProperties,
                new OptionExchange(exchangeHours),
@@ -122,7 +127,8 @@ namespace QuantConnect.Securities.Option
                new SecurityPriceVariationModel(),
                currencyConverter,
                registeredTypes,
-               underlying)
+               underlying,
+               priceModelProvider)
         {
         }
 
@@ -149,7 +155,8 @@ namespace QuantConnect.Securities.Option
             IPriceVariationModel priceVariationModel,
             ICurrencyConverter currencyConverter,
             IRegisteredSecurityDataTypesProvider registeredTypesProvider,
-            Security underlying
+            Security underlying,
+            IOptionPriceModelProvider priceModelProvider
         ) : base(
             symbol,
             quoteCurrency,
@@ -173,18 +180,7 @@ namespace QuantConnect.Securities.Option
             ExerciseSettlement = SettlementType.PhysicalDelivery;
             SetDataNormalizationMode(DataNormalizationMode.Raw);
             OptionExerciseModel = new DefaultExerciseModel();
-            PriceModel = symbol.ID.OptionStyle switch
-            {
-                // CRR model has the best accuracy and speed suggested by
-                // Branka, Zdravka & Tea (2014). Numerical Methods versus Bjerksund and Stensland Approximations for American Options Pricing.
-                // International Journal of Economics and Management Engineering. 8:4.
-                // Available via: https://downloads.dxfeed.com/specifications/dxLibOptions/Numerical-Methods-versus-Bjerksund-and-Stensland-Approximations-for-American-Options-Pricing-.pdf
-                // Also refer to OptionPriceModelTests.MatchesIBGreeksBulk() test,
-                // we select the most accurate and computational efficient model
-                OptionStyle.American => OptionPriceModels.BinomialCoxRossRubinstein(),
-                OptionStyle.European => OptionPriceModels.BlackScholes(),
-                _ => throw new ArgumentException("Invalid OptionStyle")
-            };
+            PriceModel = (priceModelProvider ?? QLOptionPriceModelProvider.Instance).GetOptionPriceModel(symbol);
             Holdings = new OptionHolding(this, currencyConverter);
             _symbolProperties = (OptionSymbolProperties)symbolProperties;
             SetFilter(-1, 1, TimeSpan.Zero, TimeSpan.FromDays(35));
@@ -328,6 +324,21 @@ namespace QuantConnect.Securities.Option
         }
 
         /// <summary>
+        /// Creates a copy of this option that holds the given position and shares everything else with it,
+        /// such as its prices, local time and models
+        /// </summary>
+        /// <param name="averagePrice">The average price of the position</param>
+        /// <param name="quantity">The quantity of the position</param>
+        internal Option WithHoldings(decimal averagePrice, decimal quantity)
+        {
+            var copy = (Option)MemberwiseClone();
+            copy.Holdings = new OptionHolding(copy, Holdings.CurrencyConverter);
+            copy.Holdings.SetHoldings(averagePrice, quantity);
+            copy.Holdings.UpdateMarketPrice(Holdings.Price);
+            return copy;
+        }
+
+        /// <summary>
         /// Checks if option is eligible for automatic exercise on expiration
         /// </summary>
         public bool IsAutoExercised(decimal underlyingPrice)
@@ -395,7 +406,7 @@ namespace QuantConnect.Securities.Option
         /// price of the specified option contract</returns>
         public OptionPriceModelResult EvaluatePriceModel(Slice slice, OptionContract contract)
         {
-            return PriceModel.Evaluate(this, slice, contract);
+            return PriceModel.Evaluate(new OptionPriceModelParameters(this, slice, contract));
         }
 
         /// <summary>
@@ -578,7 +589,9 @@ namespace QuantConnect.Securities.Option
             ContractFilter = new FuncSecurityDerivativeFilter<OptionUniverse>(universe =>
             {
                 var optionUniverse = universe as OptionFilterUniverse;
-                var result = universeFunc(optionUniverse);
+                //A null result is allowed: filter methods modify the universe in place,
+                //returning it is only necessary for chaining
+                var result = universeFunc(optionUniverse) ?? optionUniverse;
                 return result.ApplyTypesFilter();
             });
             ContractFilter.Asynchronous = false;
@@ -603,6 +616,13 @@ namespace QuantConnect.Securities.Option
                     //this exception because we are using Py.GIL() and it will see the error set
                     OptionFilterUniverse filter;
                     List<Symbol> list;
+
+                    //A None result is allowed: filter methods modify the universe in place,
+                    //returning it is only necessary for chaining
+                    if (result == null || result.IsNone())
+                    {
+                        return optionUniverse.ApplyTypesFilter();
+                    }
 
                     if ((result).TryConvert(out filter))
                     {
@@ -644,6 +664,27 @@ namespace QuantConnect.Securities.Option
                 var result = universeFunc(optionUniverse);
                 return result.ApplyTypesFilter();
             });
+        }
+
+        /// <summary>
+        /// Sets the option price model
+        /// </summary>
+        /// <param name="pyObject">The option price model to use</param>
+        public void SetPriceModel(PyObject pyObject)
+        {
+            PriceModel = PythonUtil.CreateInstanceOrWrapper<IOptionPriceModel>(
+                pyObject,
+                py => new OptionPriceModelPythonWrapper(py)
+            );
+        }
+
+        /// <summary>
+        /// Sets the option price model
+        /// </summary>
+        /// <param name="priceModel">The option price model to use</param>
+        public void SetPriceModel(IOptionPriceModel priceModel)
+        {
+            PriceModel = priceModel;
         }
 
         /// <summary>

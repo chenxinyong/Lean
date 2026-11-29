@@ -133,12 +133,19 @@ def RunTest():
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn
-from cesium import datasets, featurize
+from cesium import featurize
 
 def RunTest():
     seaborn.set()
 
-    eeg = datasets.fetch_andrzejak()
+    # Synthetic stand-in for datasets.fetch_andrzejak(), which downloads the EEG dataset on every run: same layout, 20 series per class
+    random = np.random.default_rng(0)
+    classes = np.repeat([""Z"", ""O"", ""N"", ""F"", ""S""], 20)
+    eeg = {
+        ""times"": [np.linspace(0, 23.6, 4097) for _ in classes],
+        ""measurements"": [random.normal(size=4097) for _ in classes],
+        ""classes"": classes,
+    }
 
     # Group together classes (Z, O), (N, F), (S) as normal, interictal, ictal
     eeg[""classes""] = eeg[""classes""].astype(""U16"")  # allocate memory for longer class names
@@ -1393,7 +1400,7 @@ from google import genai
 from google.genai import types
 
 def RunTest():
-    assert(genai.__version__ == '1.41.0')"
+    assert(genai.__version__ == '1.56.0')"
             );
         }
 
@@ -1405,7 +1412,7 @@ def RunTest():
 import ignite
 
 def RunTest():
-    assert(ignite.__version__ == '0.5.2')"
+    assert(ignite.__version__ == '0.5.3')"
             );
         }
 
@@ -2925,14 +2932,17 @@ def RunTest():
         public void Sweetviz()
         {
             AssertCode(@"
-import sweetviz as sv
-from sklearn.datasets import fetch_california_housing
-from sklearn.model_selection import train_test_split
-
 def RunTest():
-    housing = fetch_california_housing(as_frame = True)
-    df = housing.frame
-    report = sv.analyze([df, 'Train'], target_feat='MedHouseVal')");
+    import sweetviz as sv
+    import pandas as pd
+    
+    df = pd.DataFrame({
+        'col1': [1, 2, 3],
+        'col2': [4, 5, 6],
+        'target': [0, 1, 0]
+    })
+    
+    report = sv.analyze(df, target_feat='target')");
         }
 
         [TestCase("tf2onnx", "1.16.1", "__version__"), Explicit("These need to be run by themselves")]
@@ -2952,20 +2962,20 @@ def RunTest():
         [TestCase("pymc", "5.25.1", "__version__")]
         [TestCase("pypfopt", "pypfopt", "__name__")]
         [TestCase("wrapt", "1.17.3", "__version__")]
-        [TestCase("tslearn", "0.6.4", "__version__")]
+        [TestCase("tslearn", "0.7.0", "__version__")]
         [TestCase("tweepy", "4.16.0", "__version__")]
         [TestCase("pywt", "1.8.0", "__version__")]
         [TestCase("umap", "0.5.9.post2", "__version__")]
         [TestCase("dtw", "1.5.3", "__version__")]
         [TestCase("mplfinance", "0.12.10b0", "__version__")]
         [TestCase("cufflinks", "0.17.3", "__version__")]
-        [TestCase("ipywidgets", "8.1.7", "__version__")]
-        [TestCase("astropy", "7.1.0", "__version__")]
+        [TestCase("ipywidgets", "8.1.8", "__version__")]
+        [TestCase("astropy", "7.2.0", "__version__")]
         [TestCase("gluonts", "0.16.2", "__version__")]
         [TestCase("featuretools", "1.31.0", "__version__")]
-        [TestCase("pennylane", "0.42.3", "version()")]
+        [TestCase("pennylane", "0.43.1", "version()")]
         [TestCase("pyfolio", "0.9.9", "__version__")]
-        [TestCase("altair", "5.5.0", "__version__")]
+        [TestCase("altair", "6.0.0", "__version__")]
         [TestCase("modin", "0.37.1", "__version__")]
         [TestCase("persim", "0.3.8", "__version__")]
         [TestCase("pydmd", "pydmd", "__name__")]
@@ -2979,10 +2989,10 @@ def RunTest():
         [TestCase("cv2", "4.11.0", "__version__")]
         [TestCase("ot", "0.9.6.post1", "__version__")]
         [TestCase("datasets", "3.6.0", "__version__")]
-        [TestCase("ipympl", "0.9.7", "__version__")]
+        [TestCase("ipympl", "0.9.8", "__version__")]
         [TestCase("PyQt6", "PyQt6", "__name__")]
-        [TestCase("pytorch_forecasting", "1.4.0", "__version__")]
-        [TestCase("sismic", "1.6.10", "__version__")]
+        [TestCase("pytorch_forecasting", "1.5.0", "__version__")]
+        [TestCase("sismic", "1.6.11", "__version__")]
         [TestCase("chronos", "chronos", "__name__")]
         public void ModuleVersionTest(string module, string value, string attribute)
         {

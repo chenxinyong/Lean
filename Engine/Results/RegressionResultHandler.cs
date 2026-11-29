@@ -76,6 +76,7 @@ namespace QuantConnect.Lean.Engine.Results
             _preInitializeLines = new ConcurrentQueue<string>();
             _currentRuntimeStatistics = new Dictionary<string, string>();
             _currentAlphaRuntimeStatistics = new Dictionary<string, string>();
+            RunResultsAnalysis = false;
         }
 
         /// <summary>
@@ -172,7 +173,7 @@ namespace QuantConnect.Lean.Engine.Results
         }
 
         /// <summary>
-        /// Send list of security asset types the algortihm uses to browser.
+        /// Send list of security asset types the algorithm uses to browser.
         /// </summary>
         public override void SecurityType(List<SecurityType> types)
         {

@@ -43,7 +43,7 @@ namespace QuantConnect.Algorithm.CSharp
             _optionSymbol = option.Symbol;
 
             // set our strike/expiry filter for this option chain
-            option.SetFilter(u => u.Strikes(-2, +2)
+            option.SetFilter(u => u.StandardsOnly().Strikes(-2, +2)
                                    // Expiration method accepts TimeSpan objects or integer for days.
                                    // The following statements yield the same filtering criteria
                                    .Expiration(0, 180));
@@ -64,7 +64,7 @@ namespace QuantConnect.Algorithm.CSharp
             if (Portfolio.Positions.Groups.Where(group => group.BuyingPowerModel is SecurityPositionGroupBuyingPowerModel)
                 .Count(group => group.Positions.Any(position => position.Symbol == symbol && position.Quantity == quantity)) != 1)
             {
-                throw new RegressionTestException($"Default groupd for symbol '{symbol}' and quantity '{quantity}' was not found!");
+                throw new RegressionTestException($"Default group for symbol '{symbol}' and quantity '{quantity}' was not found!");
             }
         }
 
@@ -83,7 +83,7 @@ namespace QuantConnect.Algorithm.CSharp
                         spread = security.Price - security.Holdings.AveragePrice;
                     }
                 }
-                else if(security.BidPrice != 0)
+                else if (security.BidPrice != 0)
                 {
                     spread = security.Holdings.AveragePrice - security.Price;
                 }

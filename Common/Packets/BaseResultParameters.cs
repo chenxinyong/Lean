@@ -14,8 +14,9 @@
  *
 */
 
-using System;
 using QuantConnect.Orders;
+using QuantConnect.Statistics;
+using System;
 using System.Collections.Generic;
 
 namespace QuantConnect.Packets
@@ -61,9 +62,24 @@ namespace QuantConnect.Packets
         public IDictionary<string, string> State { get; set; }
 
         /// <summary>
+        /// Server status information, including CPU/RAM usage, etc...
+        /// </summary>
+        public IDictionary<string, string> ServerStatistics { get; set; }
+
+        /// <summary>
         /// The algorithm's configuration required for report generation
         /// </summary>
         public AlgorithmConfiguration AlgorithmConfiguration { get; set; }
+
+        /// <summary>
+        /// Rolling window detailed statistics.
+        /// </summary>
+        public AlgorithmPerformance TotalPerformance { get; set; }
+
+        /// <summary>
+        /// Backtest analysis results.
+        /// </summary>
+        public IReadOnlyList<Analysis> Analysis { get; set; }
 
         /// <summary>
         /// Creates a new instance
@@ -74,8 +90,11 @@ namespace QuantConnect.Packets
             IDictionary<string, string> statistics,
             IDictionary<string, string> runtimeStatistics,
             List<OrderEvent> orderEvents,
+            AlgorithmPerformance totalPerformance = null,
             AlgorithmConfiguration algorithmConfiguration = null,
-            IDictionary<string, string> state = null)
+            IDictionary<string, string> state = null,
+            IReadOnlyList<Analysis> analysisResult = null,
+            IDictionary<string, string> serverStatistics = null)
         {
             Charts = charts;
             Orders = orders;
@@ -85,6 +104,9 @@ namespace QuantConnect.Packets
             OrderEvents = orderEvents;
             AlgorithmConfiguration = algorithmConfiguration;
             State = state;
+            TotalPerformance = totalPerformance;
+            Analysis = analysisResult;
+            ServerStatistics = serverStatistics;
         }
     }
 }

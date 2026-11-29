@@ -15,6 +15,7 @@
 
 using Moq;
 using NUnit.Framework;
+using Python.Runtime;
 using QLNet;
 using QuantConnect.Data;
 using QuantConnect.Data.Market;
@@ -24,7 +25,6 @@ using QuantConnect.Securities.Option;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -36,6 +36,11 @@ namespace QuantConnect.Tests.Common
     [TestFixture]
     public class OptionPriceModelTests
     {
+        [OneTimeSetUp]
+        public void OneTimeSetUp()
+        {
+            OptionPriceModels.DefaultPriceModelProvider = QLOptionPriceModelProvider.Instance;
+        }
 
         [Test]
         public void PutCallParityTest()
@@ -63,8 +68,8 @@ namespace QuantConnect.Tests.Common
 
             // running evaluation
             var priceModel = OptionPriceModels.BlackScholes();
-            var resultsCall = priceModel.Evaluate(optionCall, null, contractCall);
-            var resultsPut = priceModel.Evaluate(optionPut, null, contractPut);
+            var resultsCall = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contractCall));
+            var resultsPut = priceModel.Evaluate(new OptionPriceModelParameters(optionPut, null, contractPut));
             var callPrice = resultsCall.TheoreticalPrice;
             var putPrice = resultsPut.TheoreticalPrice;
 
@@ -100,7 +105,7 @@ namespace QuantConnect.Tests.Common
             foreach (var date in new[] { optionCall.Expiry.AddDays(-1), optionCall.Expiry })
             {
                 contract.Time = date;
-                results = priceModel.Evaluate(optionCall, null, contract);
+                results = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contract));
 
                 Assert.AreNotEqual(0, results.TheoreticalPrice);
                 Assert.AreNotEqual(0, results.Greeks.Gamma);
@@ -112,7 +117,7 @@ namespace QuantConnect.Tests.Common
 
             // and post expiration they are 0
             contract.Time = optionCall.Expiry.AddDays(1);
-            results = priceModel.Evaluate(optionCall, null, contract);
+            results = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contract));
 
             Assert.AreEqual(0, results.TheoreticalPrice);
             Assert.AreEqual(0, results.Greeks.Gamma);
@@ -128,7 +133,7 @@ namespace QuantConnect.Tests.Common
             const decimal price = 20.00m;
             const decimal underlyingPrice = 200m;
             const decimal underlyingVol = 0.15m;
-             var tz = TimeZones.NewYork;
+            var tz = TimeZones.NewYork;
             var spy = Symbols.SPY;
             var SPY_C_192_Feb19_2016E = GetOptionSymbol(spy, OptionStyle.European, OptionRight.Call);
 
@@ -144,16 +149,16 @@ namespace QuantConnect.Tests.Common
             var priceModel = OptionPriceModels.BlackScholes();
 
             contract.Time = new DateTime(2015, 02, 19);
-            var results1 = priceModel.Evaluate(optionCall, null, contract);
-            // we need to get the greeks else they will calculated bellow after we change the static evaluation date
+            var results1 = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contract));
+            // we need to get the greeks else they will calculated below after we change the static evaluation date
             var gamma = results1.Greeks.Gamma;
             var delta = results1.Greeks.Delta;
-            var vega = results1.Greeks.Delta;
+            var vega = results1.Greeks.Vega;
             var lambda = results1.Greeks.Lambda;
             var theta = results1.Greeks.Theta;
 
             contract.Time = new DateTime(2015, 12, 4);
-            var results2 = priceModel.Evaluate(optionCall, null, contract);
+            var results2 = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contract));
 
             Assert.AreNotEqual(results1.TheoreticalPrice, results2.TheoreticalPrice);
 
@@ -186,7 +191,7 @@ namespace QuantConnect.Tests.Common
 
             // running evaluation
             var priceModel = OptionPriceModels.BlackScholes();
-            var results = priceModel.Evaluate(optionCall, null, contract);
+            var results = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contract));
             var impliedVol = results.ImpliedVolatility;
             var greeks = results.Greeks;
 
@@ -216,8 +221,8 @@ namespace QuantConnect.Tests.Common
             var optionCall = GetOption(SPY_C_192_Feb19_2016E, equity, tz);
             optionCall.SetMarketPrice(new Tick { Value = price });
 
-            var priceModel = OptionPriceModels.BaroneAdesiWhaley();
-            var results = priceModel.Evaluate(optionCall, null, contract);
+            var priceModel = OptionPriceModels.QuantLib.BaroneAdesiWhaley();
+            var results = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contract));
 
             var callPrice = results.TheoreticalPrice;
             var impliedVolatility = results.ImpliedVolatility;
@@ -249,13 +254,13 @@ namespace QuantConnect.Tests.Common
             var optionCall = GetOption(SPY_C_192_Feb19_2016E, equity, tz);
             optionCall.SetMarketPrice(new Tick { Value = price });
 
-            var priceModel = OptionPriceModels.BaroneAdesiWhaley();
-            var results = priceModel.Evaluate(optionCall, null, contract);
+            var priceModel = OptionPriceModels.QuantLib.BaroneAdesiWhaley();
+            var results = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contract));
 
             var callPrice1 = results.TheoreticalPrice;
 
             contract.Time = evaluationDate2;
-            results = priceModel.Evaluate(optionCall, null, contract);
+            results = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contract));
 
             var callPrice2 = results.TheoreticalPrice;
             Assert.Greater(callPrice1, callPrice2);
@@ -268,7 +273,7 @@ namespace QuantConnect.Tests.Common
             IOptionPriceModel priceModel = null;
             Assert.DoesNotThrow(() =>
             {
-                priceModel = OptionPriceModels.Create(priceEngineName, 0.01m);
+                priceModel = OptionPriceModels.QuantLib.Create(priceEngineName, 0.01m);
             });
 
             Assert.NotNull(priceModel);
@@ -292,7 +297,7 @@ namespace QuantConnect.Tests.Common
             var optionPut = GetOption(Symbols.SPY_P_192_Feb19_2016, equity, tz);
             optionPut.SetMarketPrice(new Tick { Value = price });
 
-            var priceModel = (QLOptionPriceModel)OptionPriceModels.CrankNicolsonFD();
+            var priceModel = (QLOptionPriceModel)OptionPriceModels.QuantLib.CrankNicolsonFD();
             priceModel.EnableGreekApproximation = false;
 
             var results = priceModel.Evaluate(optionPut, null, contract);
@@ -302,7 +307,7 @@ namespace QuantConnect.Tests.Common
             Assert.AreEqual(greeks.Rho, 0);
             Assert.AreEqual(greeks.Vega, 0);
 
-            priceModel = (QLOptionPriceModel)OptionPriceModels.CrankNicolsonFD();
+            priceModel = (QLOptionPriceModel)OptionPriceModels.QuantLib.CrankNicolsonFD();
             priceModel.EnableGreekApproximation = true;
 
             results = priceModel.Evaluate(optionPut, null, contract);
@@ -357,11 +362,11 @@ namespace QuantConnect.Tests.Common
                 volatilityModel.Object,
                 null,
                 null);
-            var resultsCall = priceModel.Evaluate(optionCall, null, contractCall);
-            var resultsPut = priceModel.Evaluate(optionPut, null, contractPut);
+            var resultsCall = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contractCall));
+            var resultsPut = priceModel.Evaluate(new OptionPriceModelParameters(optionPut, null, contractPut));
 
             Assert.AreEqual(OptionPriceModelResult.None, resultsCall);
-            Assert.AreEqual(OptionPriceModelResult.None, resultsCall);
+            Assert.AreEqual(OptionPriceModelResult.None, resultsPut);
         }
 
         [TestCase("BlackScholes", OptionStyle.American, true)]
@@ -396,9 +401,9 @@ namespace QuantConnect.Tests.Common
             optionPut.SetMarketPrice(new Tick { Value = 7m });  // dummy non-zero price
 
             // running evaluation
-            var priceModel = (IOptionPriceModel)typeof(OptionPriceModels).GetMethod(qlModelName).Invoke(null, new object[]{});
-            TestDelegate call = () => priceModel.Evaluate(optionCall, null, contractCall);
-            TestDelegate put = () => priceModel.Evaluate(optionPut, null, contractPut);
+            var priceModel = (IOptionPriceModel)typeof(OptionPriceModels.QuantLib).GetMethod(qlModelName).Invoke(null, new object[] { });
+            TestDelegate call = () => priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contractCall));
+            TestDelegate put = () => priceModel.Evaluate(new OptionPriceModelParameters(optionPut, null, contractPut));
 
             if (shouldThrow)
             {
@@ -410,7 +415,7 @@ namespace QuantConnect.Tests.Common
                 Assert.DoesNotThrow(call);
                 Assert.DoesNotThrow(put);
 
-                var results = priceModel.Evaluate(optionCall, null, contractCall);
+                var results = priceModel.Evaluate(new OptionPriceModelParameters(optionCall, null, contractCall));
                 var greeks = results.Greeks;
 
                 Assert.That(greeks.Delta, Is.InRange(0, 1m));
@@ -418,7 +423,7 @@ namespace QuantConnect.Tests.Common
                 Assert.Greater(greeks.Rho, 0m);
                 Assert.Greater(greeks.Vega, 0m);
 
-                results = priceModel.Evaluate(optionPut, null, contractPut);
+                results = priceModel.Evaluate(new OptionPriceModelParameters(optionPut, null, contractPut));
                 greeks = results.Greeks;
 
                 Assert.That(greeks.Delta, Is.InRange(-1m, 0));
@@ -428,7 +433,7 @@ namespace QuantConnect.Tests.Common
             }
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.01d, 0.03d, 0.01d, 0.03d, 77d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.01d, 0.03d, 0.01d, 0.03d, 77d)]
@@ -460,7 +465,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.03d, 0.05d, 0.01d, 0.02d, 48d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.03d, 0.05d, 0.01d, 0.02d, 49d)]
@@ -492,7 +497,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.02d, 0.02d, 0.01d, 0.03d, 64d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.02d, 0.08d, 0.05d, 0.03d, 447d)]
@@ -524,7 +529,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.02d, 0.03d, 0.01d, 0.02d, 35d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.02d, 0.05d, 0.02d, 0.02d, 129d)]
@@ -556,7 +561,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.05d, 0.05d, 0.01d, 0.22d, 56d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.05d, 0.05d, 0.01d, 0.06d, 57d)]
@@ -580,7 +585,7 @@ namespace QuantConnect.Tests.Common
         [TestCase(OptionStyle.European, "Integral", 0.02d, 0.34d, 0.01d, 2.21d, 7981d)]
         public void MatchesIBGreeksNearITMCall(OptionStyle style, string qlModelName, double errorIV, double errorDelta, double errorGamma, double errorVega, double errorTheta)
         {
-             var filename = style == OptionStyle.American ? "SPY230811C00430000" : "SPX230811C04300000";
+            var filename = style == OptionStyle.American ? "SPY230811C00430000" : "SPX230811C04300000";
             var symbol = Symbols.SPY;       // dummy
             var strike = Parse.Decimal(filename[10..]) / 1000m;
             var optionSymbol = GetOptionSymbol(symbol, style, OptionRight.Call, strike, new DateTime(2023, 8, 11));
@@ -588,7 +593,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.04d, 0.07d, 0.01d, 0.23d, 50d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.04d, 0.07d, 0.01d, 0.09d, 50d)]
@@ -620,7 +625,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.13d, 1.00d, 0.01d, 0.24d, 5.92d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.13d, 0.39d, 0.01d, 0.24d, 526d)]
@@ -652,7 +657,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.11d, 1.00d, 0.02d, 0.37d, 4.66d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.11d, 0.31d, 0.02d, 0.37d, 90d)]
@@ -684,7 +689,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.01d, 0.01d, 0.01d, 0.24d, 5.84d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.01d, 0.01d, 0.01d, 0.01d, 6.02d)]
@@ -716,7 +721,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.01d, 0.01d, 0.01d, 0.24d, 17d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.01d, 0.01d, 0.01d, 0.24d, 17d)]
@@ -748,7 +753,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.02d, 0.01d, 0.01d, 0.21d, 19d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.02d, 0.33d, 0.01d, 0.21d, 678d)]
@@ -780,7 +785,7 @@ namespace QuantConnect.Tests.Common
             MatchesIBGreeksTest(symbol, optionSymbol, filename, qlModelName, errorIV, errorDelta, errorGamma, errorVega, errorTheta);
         }
 
-        /// This test aim to comapre the maximum greek calculation error between models (2dp)
+        /// This test aim to compare the maximum greek calculation error between models (2dp)
         /// as well as a benchmark of each model to monitor future changes
         [TestCase(OptionStyle.American, "AdditiveEquiprobabilities", 0.01d, 0.01d, 0.01d, 0.21d, 29d)]
         [TestCase(OptionStyle.American, "BaroneAdesiWhaley", 0.01d, 0.23d, 0.01d, 0.21d, 169d)]
@@ -824,7 +829,7 @@ namespace QuantConnect.Tests.Common
             // setting up option
             var contract = GetOptionContract(optionSymbol, symbol, evaluationDate);
             var option = GetOption(optionSymbol, equity, tz);
-            var priceModel = (IOptionPriceModel)typeof(OptionPriceModels).GetMethod(qlModelName).Invoke(null, new object[] { });
+            var priceModel = (IOptionPriceModel)typeof(OptionPriceModels.QuantLib).GetMethod(qlModelName).Invoke(null, new object[] { });
 
             // Get test data
             var data = File.ReadAllLines($"TestData/greeks/{filename}.csv")
@@ -837,7 +842,7 @@ namespace QuantConnect.Tests.Common
             {
                 equity.SetMarketPrice(new Tick { Value = Parse.Decimal(datum[7]) });
                 option.SetMarketPrice(new Tick { Value = Parse.Decimal(datum[1]) });
-                var results = priceModel.Evaluate(option, null, contract);
+                var results = priceModel.Evaluate(new OptionPriceModelParameters(option, null, contract));
 
                 // Check the option Greeks are valid
                 var greeks = results.Greeks;
@@ -869,12 +874,11 @@ namespace QuantConnect.Tests.Common
             var contract = GetOptionContract(optionSymbol, spy, evaluationDate);
             var payoff = new PlainVanillaPayoff(contract.Right == OptionRight.Call ? QLNet.Option.Type.Call : QLNet.Option.Type.Put, (double)contract.Strike);
             var forwardPrice = underlyingPrice / 0.99d;
-            BlackCalculator black = null;
 
             // running evaluation with 0% dividend yield and 1% interest rate
             var initialGuess = Math.Sqrt(2 * Math.PI) * price / underlyingPrice;
             var priceModel = new TestOptionPriceModel();
-            var impliedVolEstimate = priceModel.TestImpliedVolEstimator(price, initialGuess, 1, 0.99d, forwardPrice, payoff, out black);
+            var impliedVolEstimate = priceModel.TestImpliedVolEstimator(price, initialGuess, 1, 0.99d, forwardPrice, payoff, out _);
 
             // Expect minor error due to interest rate and dividend yield used in IB
             Assert.AreEqual(impliedVolEstimate, ibImpliedVol, 0.001);
@@ -900,7 +904,7 @@ namespace QuantConnect.Tests.Common
             // running evaluation
             var priceModel = OptionPriceModels.BlackScholes();
 
-            var results = priceModel.Evaluate(option, null, contract);
+            var results = priceModel.Evaluate(new OptionPriceModelParameters(option, null, contract));
             var greeks = results.Greeks;
             Assert.IsNotNull(results.ImpliedVolatility);
             Assert.IsNotNull(greeks.Delta);
@@ -915,7 +919,7 @@ namespace QuantConnect.Tests.Common
             stopWatch.Start();
             for (var i = 0; i < 1000; i++)
             {
-                results = priceModel.Evaluate(option, null, contract);
+                results = priceModel.Evaluate(new OptionPriceModelParameters(option, null, contract));
                 greeks = results.Greeks;
 
                 // Expect minor error due to interest rate and dividend yield used in IB
@@ -928,6 +932,35 @@ namespace QuantConnect.Tests.Common
             }
             stopWatch.Stop();
             Assert.Less(stopWatch.ElapsedMilliseconds, 2200);
+        }
+
+        [TestCase(Language.CSharp)]
+        [TestCase(Language.Python)]
+        public void OptionPriceModelResultOverloadsAreConsistent(Language language)
+        {
+            var impliedVol = 0.25m;
+            var funcImpliedVol = new Func<decimal>(() => impliedVol);
+            var funcGreeks = new Func<Greeks>(() => new ModeledGreeks(() => 0.01m, () => 0.02m, () => 0.03m, () => 0.04m, () => 0.05m, () => 0.06m));
+            OptionPriceModelResult optionPriceModelResult = null;
+            if (language == Language.CSharp)
+            {
+                optionPriceModelResult = new OptionPriceModelResult(0.01m, funcImpliedVol, funcGreeks);
+            }
+            else
+            {
+                using (Py.GIL())
+                {
+                    optionPriceModelResult = new OptionPriceModelResult(0.01m, funcImpliedVol.ToPython(), funcGreeks.ToPython());
+                }
+            }
+
+            Assert.AreEqual(0.25m, optionPriceModelResult.ImpliedVolatility);
+            Assert.AreEqual(0.01m, optionPriceModelResult.Greeks.Delta);
+            Assert.AreEqual(0.02m, optionPriceModelResult.Greeks.Gamma);
+            Assert.AreEqual(0.03m, optionPriceModelResult.Greeks.Vega);
+            Assert.AreEqual(0.04m, optionPriceModelResult.Greeks.Theta);
+            Assert.AreEqual(0.05m, optionPriceModelResult.Greeks.Rho);
+            Assert.AreEqual(0.06m, optionPriceModelResult.Greeks.Lambda);
         }
 
         private static Symbol GetOptionSymbol(Symbol underlying, OptionStyle optionStyle, OptionRight optionRight, decimal strike = 192m, DateTime? expiry = null)
@@ -962,13 +995,16 @@ namespace QuantConnect.Tests.Common
                 ErrorCurrencyConverter.Instance,
                 RegisteredSecurityDataTypesProvider.Null
             );
-            equity.SetMarketPrice(new Tick { Value = underlyingPrice });
+            if (underlyingPrice > 0)
+            {
+                equity.SetMarketPrice(new Tick { Value = underlyingPrice });
+            }
             equity.VolatilityModel = new DummyVolatilityModel(underlyingVol);
 
             return equity;
         }
 
-        public OptionContract GetOptionContract(Symbol symbol, Symbol underlying, DateTime evaluationDate)
+        public static OptionContract GetOptionContract(Symbol symbol, Symbol underlying, DateTime evaluationDate)
         {
             var option = CreateOption(symbol);
             return new OptionContract(option) { Time = evaluationDate };

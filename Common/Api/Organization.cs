@@ -38,6 +38,12 @@ namespace QuantConnect.Api
     public class Organization: StringRepresentation
     {
         /// <summary>
+        /// Type of the organization's seats, like "researcher", "team", "trading firm" or "institution"
+        /// </summary>
+        [JsonProperty(PropertyName = "type")]
+        public string Type { get; set; }
+
+        /// <summary>
         /// Data Agreement information
         /// </summary>
         [JsonProperty(PropertyName = "data")]
@@ -69,6 +75,7 @@ namespace QuantConnect.Api
         /// DateTime the agreement was signed.
         /// Uses EpochSignedTime converted to a standard datetime.
         /// </summary>
+        [JsonIgnore]
         public DateTime? SignedTime => EpochSignedTime.HasValue ? DateTimeOffset.FromUnixTimeSeconds(EpochSignedTime.Value).DateTime : null;
 
         /// <summary>
@@ -108,7 +115,7 @@ namespace QuantConnect.Api
     }
 
     /// <summary>
-    /// QuantConnect ProductItem 
+    /// QuantConnect ProductItem
     /// </summary>
     public class ProductItem
     {
