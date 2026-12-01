@@ -23,5 +23,9 @@ Lean outsourced key infrastructure management to plugins. The most important plu
 
 For more information on the system design and contributing please see the Lean Website Documentation.
 
+运行时、模块边界、数据流和扩展点说明请参阅[中文架构文档](architecture.md)。
+
+国内期货 CTP 接入说明请参阅 [CTP 接口适配手册](ctp-integration-guide.md)。
+
 To update or change the above diagram, please see [this google sheet](https://docs.google.com/presentation/d/1LHOBjAjAOD0TTXu0jBc6pIqSGGeQ4ZxoUQgX6m7A8pM/edit?usp=sharing)
 
