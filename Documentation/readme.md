@@ -27,5 +27,7 @@ For more information on the system design and contributing please see the Lean W
 
 国内期货 CTP 接入说明请参阅 [CTP 接口适配手册](ctp-integration-guide.md)。
 
+中立行情平台实施计划请参阅 [市场数据平台实施计划](market-data-platform-plan.md)。
+
 To update or change the above diagram, please see [this google sheet](https://docs.google.com/presentation/d/1LHOBjAjAOD0TTXu0jBc6pIqSGGeQ4ZxoUQgX6m7A8pM/edit?usp=sharing)
 
