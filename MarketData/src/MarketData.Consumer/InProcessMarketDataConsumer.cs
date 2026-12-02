@@ -1,0 +1,76 @@
+using MarketData.Abstractions;
+using MarketData.Core;
+using System.Runtime.CompilerServices;
+
+namespace MarketData.Consumer;
+
+public sealed class InProcessMarketDataConsumer : IMarketDataConsumer
+{
+    private readonly MarketEventHub _hub;
+    private readonly IMinuteBarStore _minuteStore;
+    private readonly IDerivedBarStore _derivedStore;
+
+    public InProcessMarketDataConsumer(
+        MarketEventHub hub,
+        IMinuteBarStore minuteStore,
+        IDerivedBarStore derivedStore)
+    {
+        _hub = hub ?? throw new ArgumentNullException(nameof(hub));
+        _minuteStore = minuteStore ?? throw new ArgumentNullException(nameof(minuteStore));
+        _derivedStore = derivedStore ?? throw new ArgumentNullException(nameof(derivedStore));
+    }
+
+    public ValueTask<MarketDataSchemaInfo> GetSchemaAsync(
+        CancellationToken cancellationToken) =>
+        ValueTask.FromResult(new MarketDataSchemaInfo(
+            1,
+            1,
+            Enum.GetNames<MarketEventKind>(),
+            Enum.GetNames<BarResolution>(),
+            ["json", "sse", "grpc", "parquet"]));
+
+    public async IAsyncEnumerable<MarketDataEnvelope> StreamAsync(
+        InstrumentId? instrument,
+        MarketEventKind? kind,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        using var subscription = _hub.Subscribe(instrument, kind);
+        await foreach (var marketEvent in subscription.ReadAllAsync(cancellationToken))
+        {
+            yield return marketEvent;
+        }
+    }
+
+    public async ValueTask<IReadOnlyList<MarketBar>> GetBarsAsync(
+        InstrumentId instrument,
+        BarResolution resolution,
+        DateTimeOffset start,
+        DateTimeOffset end,
+        CancellationToken cancellationToken)
+    {
+        if (start >= end)
+        {
+            throw new ArgumentException("Start must be before end.", nameof(start));
+        }
+
+        var result = new List<MarketBar>();
+        var source = resolution == BarResolution.Minute
+            ? _minuteStore.ReadMinuteBarsAsync(
+                instrument,
+                start,
+                end,
+                cancellationToken)
+            : _derivedStore.ReadDerivedBarsAsync(
+                instrument,
+                resolution,
+                start,
+                end,
+                cancellationToken);
+        await foreach (var bar in source.WithCancellation(cancellationToken))
+        {
+            result.Add(bar);
+        }
+
+        return result;
+    }
+}

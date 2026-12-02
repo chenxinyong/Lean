@@ -1,0 +1,133 @@
+using System.Xml.Linq;
+using NUnit.Framework;
+
+namespace MarketData.Architecture.Tests;
+
+public sealed class ArchitectureTests
+{
+    private static readonly string[] NeutralProjects =
+    [
+        "MarketData.Abstractions",
+        "MarketData.Core",
+        "MarketData.Aggregation",
+        "MarketData.Consumer",
+        "MarketData.Storage",
+        "MarketData.Archive.Parquet",
+        "MarketData.Persistence.DuckDB",
+        "MarketData.Worker"
+    ];
+
+    [Test]
+    public void NeutralProjectsDoNotReferenceLeanOrCtp()
+    {
+        var sourceRoot = FindMarketDataRoot().GetDirectoryName("src");
+        var forbiddenReferences = new[] { "QuantConnect", "FtdcNet", "CTP" };
+
+        foreach (var project in NeutralProjects)
+        {
+            var projectPath = Path.Combine(sourceRoot, project, $"{project}.csproj");
+            var document = XDocument.Load(projectPath);
+            var references = document
+                .Descendants()
+                .Where(element =>
+                    element.Name.LocalName is "ProjectReference" or "PackageReference")
+                .Select(element => element.Attribute("Include")?.Value)
+                .Where(reference => reference is not null)
+                .Cast<string>();
+
+            Assert.That(
+                references.Where(reference =>
+                    forbiddenReferences.Any(forbidden =>
+                        reference.Contains(forbidden, StringComparison.OrdinalIgnoreCase))),
+                Is.Empty,
+                $"{project} must remain independent from LEAN and CTP.");
+        }
+    }
+
+    [Test]
+    public void CoreOnlyReferencesAbstractions()
+    {
+        var coreProject = Path.Combine(
+            FindMarketDataRoot().GetDirectoryName("src"),
+            "MarketData.Core",
+            "MarketData.Core.csproj");
+        var document = XDocument.Load(coreProject);
+        var projectReferences = document
+            .Descendants()
+            .Where(element => element.Name.LocalName == "ProjectReference")
+            .Select(element => Path.GetFileNameWithoutExtension(element.Attribute("Include")!.Value));
+
+        Assert.That(projectReferences, Is.EquivalentTo(["MarketData.Abstractions"]));
+    }
+
+    [Test]
+    public void CtpTypesAreLimitedToTheAdapterAndItsTool()
+    {
+        var marketDataRoot = FindMarketDataRoot();
+        var violations = Directory
+            .EnumerateFiles(marketDataRoot, "*.cs", SearchOption.AllDirectories)
+            .Where(path =>
+                !path.Contains(
+                    $"{Path.DirectorySeparatorChar}MarketData.Adapters.Ctp{Path.DirectorySeparatorChar}",
+                    StringComparison.OrdinalIgnoreCase) &&
+                !path.Contains(
+                    $"{Path.DirectorySeparatorChar}simnow-smoke{Path.DirectorySeparatorChar}",
+                    StringComparison.OrdinalIgnoreCase) &&
+                !path.Contains(
+                    $"{Path.DirectorySeparatorChar}tests{Path.DirectorySeparatorChar}",
+                    StringComparison.OrdinalIgnoreCase) &&
+                !path.Contains(
+                    $"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}",
+                    StringComparison.OrdinalIgnoreCase) &&
+                File.ReadLines(path).Any(line =>
+                    line.Contains("using CTP;", StringComparison.Ordinal) ||
+                    line.Contains("FtdcNet.CTP", StringComparison.Ordinal)))
+            .ToArray();
+
+        Assert.That(violations, Is.Empty);
+    }
+
+    [Test]
+    public void CatalogRejectsConflictingInstrumentIdentifiers()
+    {
+        var catalog = new Core.InstrumentCatalog();
+        var key = new Abstractions.InstrumentKey(
+            "CN",
+            "SHFE",
+            "RB",
+            "rb2510",
+            Abstractions.SecurityType.Future,
+            "CNY",
+            new DateOnly(2025, 10, 31));
+
+        var definition = new Abstractions.InstrumentDefinition(
+            new Abstractions.InstrumentId(1),
+            key,
+            1m,
+            10m,
+            1,
+            null,
+            null,
+            []);
+        catalog.AddOrUpdate(definition);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            catalog.AddOrUpdate(definition with { Id = new Abstractions.InstrumentId(2) }));
+    }
+
+    private static string FindMarketDataRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "MarketData.sln")))
+            {
+                return directory.FullName;
+            }
+
+            directory = directory.Parent;
+        }
+
+        throw new DirectoryNotFoundException("Unable to locate the MarketData solution root.");
+    }
+}

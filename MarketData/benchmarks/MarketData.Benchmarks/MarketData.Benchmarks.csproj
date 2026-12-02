@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MarketData.Abstractions\MarketData.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\MarketData.Core\MarketData.Core.csproj" />
+    <ProjectReference Include="..\..\src\MarketData.Aggregation\MarketData.Aggregation.csproj" />
+    <ProjectReference Include="..\..\src\MarketData.Persistence.DuckDB\MarketData.Persistence.DuckDB.csproj" />
+    <ProjectReference Include="..\..\src\MarketData.Storage\MarketData.Storage.csproj" />
+  </ItemGroup>
+</Project>

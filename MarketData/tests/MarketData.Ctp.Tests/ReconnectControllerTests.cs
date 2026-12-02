@@ -1,0 +1,109 @@
+using MarketData.Abstractions;
+using MarketData.Core;
+using NUnit.Framework;
+
+namespace MarketData.Ctp.Tests;
+
+public sealed class ReconnectControllerTests
+{
+    [Test]
+    public async Task ReconnectsAndRestoresSubscriptions()
+    {
+        var first = new FakeSession(failAfterConnect: true);
+        var second = new FakeSession(failAfterConnect: false);
+        var sessions = new Queue<IMarketDataSession>([first, second]);
+        var states = new List<ConnectionStateChanged>();
+        await using var controller = new ReconnectController(
+            () => sessions.Dequeue(),
+            new ExponentialBackoff(
+                TimeSpan.FromMilliseconds(1),
+                TimeSpan.FromMilliseconds(2),
+                new Random(1)),
+            states.Add);
+        controller.AddSubscription("RB2701");
+
+        await controller.StartAsync(CancellationToken.None);
+        await first.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await second.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await controller.StopAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.Subscriptions, Is.EquivalentTo(["RB2701"]));
+            Assert.That(second.Subscriptions, Is.EquivalentTo(["RB2701"]));
+            Assert.That(
+                states.Count(state =>
+                    state.State == SessionConnectionState.Connected),
+                Is.EqualTo(2));
+            Assert.That(states[^1].State, Is.EqualTo(SessionConnectionState.Stopped));
+        });
+    }
+
+    [Test]
+    public void ExponentialBackoffIsBounded()
+    {
+        var backoff = new ExponentialBackoff(
+            TimeSpan.FromMilliseconds(10),
+            TimeSpan.FromMilliseconds(100),
+            new Random(1));
+
+        var delay = backoff.GetDelay(20);
+
+        Assert.That(delay, Is.LessThanOrEqualTo(TimeSpan.FromMilliseconds(120)));
+        Assert.That(delay, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(80)));
+    }
+
+    private sealed class FakeSession : IMarketDataSession
+    {
+        private readonly bool _failAfterConnect;
+        private readonly CancellationTokenSource _read = new();
+
+        public FakeSession(bool failAfterConnect)
+        {
+            _failAfterConnect = failAfterConnect;
+        }
+
+        public List<string> Subscriptions { get; } = [];
+
+        public TaskCompletionSource Connected { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask ConnectAsync(CancellationToken cancellationToken)
+        {
+            Connected.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask SubscribeAsync(
+            string instrumentId,
+            CancellationToken cancellationToken)
+        {
+            Subscriptions.Add(instrumentId);
+            if (_failAfterConnect)
+            {
+                _read.Cancel();
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        public async IAsyncEnumerable<MarketDataEnvelope> ReadAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation]
+            CancellationToken cancellationToken)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _read.Token);
+            if (_failAfterConnect)
+            {
+                await Task.CompletedTask;
+                yield break;
+            }
+
+            await Task.Delay(Timeout.InfiniteTimeSpan, linked.Token);
+            yield break;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}

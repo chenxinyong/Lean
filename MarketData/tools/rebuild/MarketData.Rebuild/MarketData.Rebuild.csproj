@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\MarketData.Aggregation\MarketData.Aggregation.csproj" />
+    <ProjectReference Include="..\..\..\src\MarketData.Persistence.DuckDB\MarketData.Persistence.DuckDB.csproj" />
+  </ItemGroup>
+</Project>

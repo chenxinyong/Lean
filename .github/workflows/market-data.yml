@@ -1,0 +1,51 @@
+name: Market Data
+
+on:
+  push:
+    paths:
+      - "MarketData/**"
+      - ".github/workflows/market-data.yml"
+  pull_request:
+    paths:
+      - "MarketData/**"
+      - ".github/workflows/market-data.yml"
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Restore neutral projects
+        run: |
+          dotnet restore MarketData/tests/MarketData.Architecture.Tests/MarketData.Architecture.Tests.csproj
+          dotnet restore MarketData/benchmarks/MarketData.Benchmarks/MarketData.Benchmarks.csproj
+          dotnet restore MarketData/src/MarketData.Worker/MarketData.Worker.csproj
+          dotnet restore MarketData/tests/MarketData.Persistence.DuckDB.Tests/MarketData.Persistence.DuckDB.Tests.csproj
+          dotnet restore MarketData/tools/rebuild/MarketData.Rebuild/MarketData.Rebuild.csproj
+          dotnet restore MarketData/tests/MarketData.Archive.Parquet.Tests/MarketData.Archive.Parquet.Tests.csproj
+          dotnet restore MarketData/tools/export-parquet/MarketData.Export.Parquet/MarketData.Export.Parquet.csproj
+          dotnet restore MarketData/tests/MarketData.Api.Tests/MarketData.Api.Tests.csproj
+      - name: Build neutral projects and benchmark
+        run: |
+          dotnet build MarketData/tests/MarketData.Architecture.Tests/MarketData.Architecture.Tests.csproj --configuration Release --no-restore
+          dotnet build MarketData/benchmarks/MarketData.Benchmarks/MarketData.Benchmarks.csproj --configuration Release --no-restore
+          dotnet build MarketData/src/MarketData.Worker/MarketData.Worker.csproj --configuration Release --no-restore
+          dotnet build MarketData/tests/MarketData.Persistence.DuckDB.Tests/MarketData.Persistence.DuckDB.Tests.csproj --configuration Release --no-restore
+          dotnet build MarketData/tools/rebuild/MarketData.Rebuild/MarketData.Rebuild.csproj --configuration Release --no-restore
+          dotnet build MarketData/tests/MarketData.Archive.Parquet.Tests/MarketData.Archive.Parquet.Tests.csproj --configuration Release --no-restore
+          dotnet build MarketData/tools/export-parquet/MarketData.Export.Parquet/MarketData.Export.Parquet.csproj --configuration Release --no-restore
+          dotnet build MarketData/tests/MarketData.Api.Tests/MarketData.Api.Tests.csproj --configuration Release --no-restore
+      - name: Test architecture
+        run: dotnet test MarketData/tests/MarketData.Architecture.Tests/MarketData.Architecture.Tests.csproj --configuration Release --no-build --no-restore
+      - name: Test persistence
+        run: dotnet test MarketData/tests/MarketData.Persistence.DuckDB.Tests/MarketData.Persistence.DuckDB.Tests.csproj --configuration Release --no-build --no-restore
+      - name: Test Parquet archive
+        run: dotnet test MarketData/tests/MarketData.Archive.Parquet.Tests/MarketData.Archive.Parquet.Tests.csproj --configuration Release --no-build --no-restore
+      - name: Test consumer API
+        run: dotnet test MarketData/tests/MarketData.Api.Tests/MarketData.Api.Tests.csproj --configuration Release --no-build --no-restore
+      - name: Run performance gates
+        run: dotnet run --project MarketData/benchmarks/MarketData.Benchmarks/MarketData.Benchmarks.csproj --configuration Release -- 20000

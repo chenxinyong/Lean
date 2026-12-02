@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="FtdcNet.CTP" Version="1.5.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MarketData.Abstractions\MarketData.Abstractions.csproj" />
+    <ProjectReference Include="..\MarketData.Core\MarketData.Core.csproj" />
+  </ItemGroup>
+</Project>

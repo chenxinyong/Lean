@@ -49,6 +49,8 @@
 */obj/*
 */bin/*
 *Data/*
+!/MarketData/
+!/MarketData/**
 *Docker/*
 */Docker/*
 *Algorithm.Python/Lib/*

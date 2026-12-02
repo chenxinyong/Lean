@@ -1,0 +1,221 @@
+using System.Globalization;
+using MarketData.Abstractions;
+using MarketData.Core;
+
+namespace MarketData.Adapters.Ctp;
+
+public sealed class CtpMarketEventNormalizer
+{
+    private readonly InstrumentCatalog _catalog;
+    private readonly Dictionary<InstrumentId, SessionCalendar> _calendars = [];
+    private readonly Dictionary<InstrumentId, DateTimeOffset> _lastExchangeTimes = [];
+    private long _sequence;
+
+    public CtpMarketEventNormalizer(InstrumentCatalog catalog)
+    {
+        _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+    }
+
+    public long Normalized { get; private set; }
+
+    public long Rejected { get; private set; }
+
+    public bool TryNormalize(
+        in CtpTickSnapshot snapshot,
+        List<MarketDataEnvelope> events,
+        out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+        events.Clear();
+        var found = !string.IsNullOrWhiteSpace(snapshot.ExchangeId)
+            ? _catalog.TryGetSupplierMapping(
+                "CTP",
+                snapshot.ExchangeId,
+                snapshot.InstrumentId,
+                out var instrument)
+            : _catalog.TryGetUniqueSupplierMapping(
+                "CTP",
+                snapshot.InstrumentId,
+                out instrument);
+        if (!found)
+        {
+            Rejected++;
+            error = $"No unique instrument mapping for " +
+                $"{snapshot.ExchangeId}/{snapshot.InstrumentId}.";
+            return false;
+        }
+
+        if (!TryParseExchangeTime(snapshot, out var exchangeTime) ||
+            !TryGetCalendar(instrument).TryResolve(exchangeTime, out var sessionMatch))
+        {
+            Rejected++;
+            error = $"Tick time {snapshot.ActionDay} {snapshot.UpdateTime} " +
+                $"is outside configured sessions for {snapshot.InstrumentId}.";
+            return false;
+        }
+
+        if (!DateOnly.TryParseExact(
+            snapshot.TradingDay,
+            "yyyyMMdd",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out var tradingDay) ||
+            tradingDay != sessionMatch.TradingDay)
+        {
+            Rejected++;
+            error = $"CTP trading day {snapshot.TradingDay} does not match " +
+                $"the resolved trading day {sessionMatch.TradingDay:yyyyMMdd}.";
+            return false;
+        }
+
+        if (_lastExchangeTimes.TryGetValue(instrument.Id, out var previousTime) &&
+            exchangeTime < previousTime)
+        {
+            Rejected++;
+            error = $"Out-of-order tick for {snapshot.InstrumentId}: " +
+                $"{exchangeTime:O} precedes {previousTime:O}.";
+            return false;
+        }
+
+        _lastExchangeTimes[instrument.Id] = exchangeTime;
+        var sequence = Interlocked.Increment(ref _sequence);
+        AddTrade(events, snapshot, instrument.Id, exchangeTime, sequence);
+        AddQuote(events, snapshot, instrument.Id, exchangeTime, sequence);
+        AddState(events, snapshot, instrument.Id, exchangeTime, sequence);
+        Normalized++;
+        error = null;
+        return true;
+    }
+
+    private void AddTrade(
+        List<MarketDataEnvelope> events,
+        CtpTickSnapshot snapshot,
+        InstrumentId instrument,
+        DateTimeOffset exchangeTime,
+        long sequence)
+    {
+        if (TryDecimal(snapshot.LastPrice, out var price))
+        {
+            events.Add(new MarketDataEnvelope(
+                Header(instrument, exchangeTime, snapshot.ReceivedTime, sequence, MarketEventKind.Trade),
+                new TradeEvent(
+                    price,
+                    0,
+                    snapshot.CumulativeVolume,
+                    TryDecimal(snapshot.CumulativeTurnover, out var turnover) ? turnover : null,
+                    TradeDirection.Unknown)));
+        }
+    }
+
+    private void AddQuote(
+        List<MarketDataEnvelope> events,
+        CtpTickSnapshot snapshot,
+        InstrumentId instrument,
+        DateTimeOffset exchangeTime,
+        long sequence)
+    {
+        if (snapshot.BidPrice > 0 ||
+            snapshot.BidSize > 0 ||
+            snapshot.AskPrice > 0 ||
+            snapshot.AskSize > 0)
+        {
+            events.Add(new MarketDataEnvelope(
+                Header(instrument, exchangeTime, snapshot.ReceivedTime, sequence, MarketEventKind.Quote),
+                new QuoteEvent(
+                    TryDecimal(snapshot.BidPrice, out var bidPrice) ? bidPrice : null,
+                    snapshot.BidSize > 0 ? snapshot.BidSize : null,
+                    TryDecimal(snapshot.AskPrice, out var askPrice) ? askPrice : null,
+                    snapshot.AskSize > 0 ? snapshot.AskSize : null)));
+        }
+    }
+
+    private void AddState(
+        List<MarketDataEnvelope> events,
+        CtpTickSnapshot snapshot,
+        InstrumentId instrument,
+        DateTimeOffset exchangeTime,
+        long sequence)
+    {
+        events.Add(new MarketDataEnvelope(
+            Header(
+                instrument,
+                exchangeTime,
+                snapshot.ReceivedTime,
+                sequence,
+                MarketEventKind.InstrumentState),
+            new InstrumentStateEvent(
+                TryDecimal(snapshot.OpenInterest, out var openInterest) ? openInterest : null,
+                TryDecimal(snapshot.PreviousSettlementPrice, out var settlement) ? settlement : null,
+                TryDecimal(snapshot.UpperLimitPrice, out var upperLimit) ? upperLimit : null,
+                TryDecimal(snapshot.LowerLimitPrice, out var lowerLimit) ? lowerLimit : null,
+                TradingStatus.Open)));
+    }
+
+    private SessionCalendar TryGetCalendar(InstrumentDefinition instrument)
+    {
+        if (!_calendars.TryGetValue(instrument.Id, out var calendar))
+        {
+            calendar = new SessionCalendar(
+                instrument.TradingSessions,
+                ChinaFuturesSessions.TimeZone);
+            _calendars[instrument.Id] = calendar;
+        }
+
+        return calendar;
+    }
+
+    private static MarketEventHeader Header(
+        InstrumentId instrument,
+        DateTimeOffset exchangeTime,
+        DateTimeOffset receiveTime,
+        long sequence,
+        MarketEventKind kind) =>
+        new(
+            instrument,
+            exchangeTime,
+            receiveTime,
+            sequence,
+            kind,
+            "CTP",
+            DataQuality.Complete);
+
+    private static bool TryParseExchangeTime(
+        in CtpTickSnapshot snapshot,
+        out DateTimeOffset exchangeTime)
+    {
+        exchangeTime = default;
+        if (!DateOnly.TryParseExact(
+                snapshot.ActionDay,
+                "yyyyMMdd",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var actionDay) ||
+            !TimeOnly.TryParseExact(
+                snapshot.UpdateTime,
+                "HH:mm:ss",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var updateTime) ||
+            snapshot.UpdateMilliseconds is < 0 or > 999)
+        {
+            return false;
+        }
+
+        exchangeTime = new DateTimeOffset(
+            actionDay.ToDateTime(updateTime).AddMilliseconds(snapshot.UpdateMilliseconds),
+            ChinaFuturesSessions.TimeZone.BaseUtcOffset);
+        return true;
+    }
+
+    private static bool TryDecimal(double value, out decimal result)
+    {
+        if (!double.IsFinite(value) || value <= 0 || value >= 1_000_000_000_000_000)
+        {
+            result = default;
+            return false;
+        }
+
+        result = Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+        return true;
+    }
+}

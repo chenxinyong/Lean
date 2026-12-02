@@ -1,0 +1,6 @@
+namespace MarketData.Archive.Parquet;
+
+public sealed record ParquetArchiveCatalog(
+    int CatalogVersion,
+    DateTimeOffset UpdatedAt,
+    List<ParquetArchiveEntry> Entries);

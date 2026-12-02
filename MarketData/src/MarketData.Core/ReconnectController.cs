@@ -1,0 +1,126 @@
+using MarketData.Abstractions;
+
+namespace MarketData.Core;
+
+public sealed class ReconnectController : IAsyncDisposable
+{
+    private readonly Func<IMarketDataSession> _sessionFactory;
+    private readonly ExponentialBackoff _backoff;
+    private readonly HashSet<string> _subscriptions =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Action<ConnectionStateChanged>? _stateChanged;
+    private IMarketDataSession? _session;
+    private CancellationTokenSource? _stop;
+    private Task? _run;
+
+    public ReconnectController(
+        Func<IMarketDataSession> sessionFactory,
+        ExponentialBackoff backoff,
+        Action<ConnectionStateChanged>? stateChanged = null)
+    {
+        _sessionFactory = sessionFactory ??
+            throw new ArgumentNullException(nameof(sessionFactory));
+        _backoff = backoff ?? throw new ArgumentNullException(nameof(backoff));
+        _stateChanged = stateChanged;
+    }
+
+    public void AddSubscription(string instrumentId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(instrumentId);
+        _subscriptions.Add(instrumentId);
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (_run is not null)
+        {
+            throw new InvalidOperationException("Reconnect controller is already started.");
+        }
+
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _run = RunAsync(_stop.Token);
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync()
+    {
+        if (_stop is null || _run is null)
+        {
+            return;
+        }
+
+        await _stop.CancelAsync();
+        try
+        {
+            await _run;
+        }
+        finally
+        {
+            _stateChanged?.Invoke(new(
+                SessionConnectionState.Stopped,
+                DateTimeOffset.UtcNow));
+        }
+    }
+
+    public IAsyncDisposable? ActiveSession => _session;
+
+    public async ValueTask DisposeAsync() => await StopAsync();
+
+    private async Task RunAsync(CancellationToken cancellationToken)
+    {
+        var attempt = 0;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            attempt++;
+            _stateChanged?.Invoke(new(
+                attempt == 1
+                    ? SessionConnectionState.Connecting
+                    : SessionConnectionState.Reconnecting,
+                DateTimeOffset.UtcNow,
+                Attempt: attempt));
+            try
+            {
+                _session = _sessionFactory();
+                await _session.ConnectAsync(cancellationToken);
+                foreach (var instrument in _subscriptions)
+                {
+                    await _session.SubscribeAsync(instrument, cancellationToken);
+                }
+
+                _stateChanged?.Invoke(new(
+                    SessionConnectionState.Connected,
+                    DateTimeOffset.UtcNow,
+                    Attempt: attempt));
+                await foreach (var _ in _session.ReadAsync(cancellationToken))
+                {
+                    attempt = 0;
+                }
+
+                throw new InvalidOperationException(
+                    "Market-data session ended unexpectedly.");
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                _stateChanged?.Invoke(new(
+                    SessionConnectionState.Disconnected,
+                    DateTimeOffset.UtcNow,
+                    exception.Message,
+                    attempt));
+            }
+            finally
+            {
+                if (_session is not null)
+                {
+                    await _session.DisposeAsync();
+                    _session = null;
+                }
+            }
+
+            await Task.Delay(_backoff.GetDelay(attempt), cancellationToken);
+        }
+    }
+}
