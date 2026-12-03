@@ -49,6 +49,7 @@
 */obj/*
 */bin/*
 *Data/*
+artifacts/
 !/MarketData/
 !/MarketData/**
 *Docker/*
