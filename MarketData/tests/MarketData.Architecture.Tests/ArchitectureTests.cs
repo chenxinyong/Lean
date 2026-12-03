@@ -13,8 +13,7 @@ public sealed class ArchitectureTests
         "MarketData.Consumer",
         "MarketData.Storage",
         "MarketData.Archive.Parquet",
-        "MarketData.Persistence.DuckDB",
-        "MarketData.Worker"
+        "MarketData.Persistence.DuckDB"
     ];
 
     [Test]
@@ -81,10 +80,31 @@ public sealed class ArchitectureTests
                     StringComparison.OrdinalIgnoreCase) &&
                 File.ReadLines(path).Any(line =>
                     line.Contains("using CTP;", StringComparison.Ordinal) ||
-                    line.Contains("FtdcNet.CTP", StringComparison.Ordinal)))
+                    line.Contains("ThostFtdc", StringComparison.Ordinal)))
             .ToArray();
 
         Assert.That(violations, Is.Empty);
+    }
+
+    [Test]
+    public void WorkerUsesOnlyHighLevelCtpAdapterApi()
+    {
+        var marketDataRoot = FindMarketDataRoot();
+        var workerFiles = Directory.EnumerateFiles(
+            Path.Combine(
+                marketDataRoot,
+                "src",
+                "MarketData.Worker"),
+            "*.cs",
+            SearchOption.AllDirectories);
+
+        Assert.That(
+            workerFiles
+                .Where(path => File.ReadLines(path).Any(line =>
+                    line.Contains("using CTP;", StringComparison.Ordinal) ||
+                    line.Contains("ThostFtdc", StringComparison.Ordinal)))
+                .ToArray(),
+            Is.Empty);
     }
 
     [Test]

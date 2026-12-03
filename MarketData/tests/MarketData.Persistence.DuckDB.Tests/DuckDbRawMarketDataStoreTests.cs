@@ -451,6 +451,99 @@ public sealed class DuckDbRawMarketDataStoreTests
         }
     }
 
+    [Test]
+    public async Task MinuteBarWriterDrainsAndBuildsDerivedBars()
+    {
+        var path = Path.Combine(_directory, "minute-writer.duckdb");
+        var start = new DateTimeOffset(
+            2026,
+            12,
+            3,
+            9,
+            0,
+            0,
+            TimeSpan.FromHours(8));
+        var bars = Enumerable.Range(0, 5)
+            .Select(index => Bar(0, 3000m + index) with
+            {
+                Start = start.AddMinutes(index),
+                End = start.AddMinutes(index + 1),
+                Open = 3000m + index,
+                High = 3001m + index,
+                Low = 2999m + index,
+                Close = 3000m + index
+            })
+            .ToArray();
+        await using (var store = new DuckDbRawMarketDataStore(path))
+        await using (var writer = new MinuteBarWriter(
+            store,
+            store,
+            queueCapacity: 10,
+            batchSize: 100,
+            flushInterval: TimeSpan.FromMinutes(1)))
+        {
+            foreach (var bar in bars)
+            {
+                Assert.That(writer.TryWrite(bar), Is.True);
+            }
+        }
+
+        await using var reopened = new DuckDbRawMarketDataStore(path);
+        var fiveMinute = await ReadDerivedBars(
+            reopened,
+            bars[0].Instrument,
+            BarResolution.FiveMinutes,
+            start,
+            start.AddMinutes(5));
+        Assert.That(fiveMinute, Has.Count.EqualTo(1));
+        Assert.That(fiveMinute[0].IsComplete, Is.True);
+    }
+
+    [Test]
+    public async Task MinuteBarWriterRebuildsDerivedFromFullStoredRange()
+    {
+        var path = Path.Combine(_directory, "minute-writer-range.duckdb");
+        var start = new DateTimeOffset(
+            2026,
+            12,
+            3,
+            9,
+            0,
+            0,
+            TimeSpan.FromHours(8));
+        var bars = Enumerable.Range(0, 10)
+            .Select(index => Bar(0, 3000m + index) with
+            {
+                Start = start.AddMinutes(index),
+                End = start.AddMinutes(index + 1),
+                Open = 3000m + index,
+                High = 3001m + index,
+                Low = 2999m + index,
+                Close = 3000m + index
+            })
+            .ToArray();
+        await using var store = new DuckDbRawMarketDataStore(path);
+        await store.UpsertMinuteBarsAsync(bars, CancellationToken.None);
+        await using var writer = new MinuteBarWriter(
+            store,
+            store,
+            queueCapacity: 10,
+            batchSize: 1,
+            flushInterval: TimeSpan.FromSeconds(1));
+        writer.TryWrite(bars[^1] with { Revision = 1 });
+        await writer.DisposeAsync();
+
+        var fiveMinute = await ReadDerivedBars(
+            store,
+            bars[0].Instrument,
+            BarResolution.FiveMinutes,
+            start,
+            start.AddMinutes(5));
+
+        Assert.That(fiveMinute, Has.Count.EqualTo(1));
+        Assert.That(fiveMinute[0].Volume, Is.EqualTo(75m));
+    }
+
     private static RawMarketDataRecord Record(
         long sequence,
         DateTimeOffset? exchangeTime = null)

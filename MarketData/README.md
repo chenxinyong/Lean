@@ -175,6 +175,44 @@ writes queue, checkpoint, failure, and connection state to
 `MarketData:HealthPath`. Install or run the published executable through the host's
 Windows Service configuration as `MarketDataWorker`.
 
+## Production Worker
+
+The worker now performs the complete CTP collection lifecycle:
+
+```text
+TD discovery
+→ InstrumentCatalog and subscription plan
+→ MD shard connection and subscription
+→ neutral Trade/Quote/State events
+→ Raw DuckDB Writer + Minute/Derived Bar Writers + Event Hub
+→ startup recovery
+→ scheduled Parquet archive
+```
+
+Run directly with the configured instrument list and external CTP secrets:
+
+```powershell
+dotnet run --project MarketData\src\MarketData.Worker `
+  --configuration Release `
+  -- `
+  --MarketData:Instruments:0 rb2612 `
+  --MarketData:Instruments:1 au2612
+```
+
+The health file reports MD connection state, active instruments, queue depths,
+checkpoint, written/dropped events, reconnect count, rejected snapshots, last tick,
+last completed bar, and last archived trading day.
+
+For a production Windows package:
+
+```powershell
+powershell -ExecutionPolicy Bypass `
+  -File MarketData\tools\deploy\publish-worker.ps1
+```
+
+The service installation and credential guidance are in
+[tools/deploy/README.md](/C:/Works/Github/Lean/MarketData/tools/deploy/README.md).
+
 ## Consumer interfaces
 
 `MarketData.Consumer` exposes in-process streams, schema metadata, and historical bar

@@ -53,6 +53,22 @@ public sealed class ReconnectControllerTests
         Assert.That(delay, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(80)));
     }
 
+    [Test]
+    public async Task StopDuringBackoffIsSuccessful()
+    {
+        var session = new FakeSession(failAfterConnect: true);
+        await using var controller = new ReconnectController(
+            () => session,
+            new ExponentialBackoff(
+                TimeSpan.FromMinutes(1),
+                TimeSpan.FromMinutes(1),
+                new Random(1)));
+        await controller.StartAsync(CancellationToken.None);
+        await session.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.DoesNotThrowAsync(controller.StopAsync);
+    }
+
     private sealed class FakeSession : IMarketDataSession
     {
         private readonly bool _failAfterConnect;

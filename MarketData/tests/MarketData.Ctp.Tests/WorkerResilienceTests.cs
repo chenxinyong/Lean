@@ -3,6 +3,7 @@ using MarketData.Aggregation;
 using MarketData.Core;
 using MarketData.Worker;
 using NUnit.Framework;
+using System.Text.Json;
 
 namespace MarketData.Ctp.Tests;
 
@@ -60,6 +61,33 @@ public sealed class WorkerResilienceTests
         var json = await File.ReadAllTextAsync(path);
         Assert.That(json, Does.Contain("\"healthy\":true"));
         Assert.That(json, Does.Contain("\"checkpoint\":42"));
+        Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
+    }
+
+    [Test]
+    public async Task AllConfiguredShardsMustBeConnected()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "MarketData.Health.Tests",
+            Guid.NewGuid().ToString("N"),
+            "health.json");
+        var health = new WorkerHealth();
+        health.SetExpectedShardCount(2);
+        health.SetConnection(
+            0,
+            new(SessionConnectionState.Connected, DateTimeOffset.UtcNow));
+        health.SetConnection(
+            1,
+            new(SessionConnectionState.Disconnected, DateTimeOffset.UtcNow));
+
+        await health.WriteAsync(path, CancellationToken.None);
+        using var document = JsonDocument.Parse(
+            await File.ReadAllTextAsync(path));
+
+        Assert.That(
+            document.RootElement.GetProperty("healthy").GetBoolean(),
+            Is.False);
         Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
     }
 

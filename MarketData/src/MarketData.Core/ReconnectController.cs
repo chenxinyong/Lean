@@ -9,6 +9,7 @@ public sealed class ReconnectController : IAsyncDisposable
     private readonly HashSet<string> _subscriptions =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Action<ConnectionStateChanged>? _stateChanged;
+    private readonly Action<MarketDataEnvelope>? _marketEvent;
     private IMarketDataSession? _session;
     private CancellationTokenSource? _stop;
     private Task? _run;
@@ -16,12 +17,14 @@ public sealed class ReconnectController : IAsyncDisposable
     public ReconnectController(
         Func<IMarketDataSession> sessionFactory,
         ExponentialBackoff backoff,
-        Action<ConnectionStateChanged>? stateChanged = null)
+        Action<ConnectionStateChanged>? stateChanged = null,
+        Action<MarketDataEnvelope>? marketEvent = null)
     {
         _sessionFactory = sessionFactory ??
             throw new ArgumentNullException(nameof(sessionFactory));
         _backoff = backoff ?? throw new ArgumentNullException(nameof(backoff));
         _stateChanged = stateChanged;
+        _marketEvent = marketEvent;
     }
 
     public void AddSubscription(string instrumentId)
@@ -53,6 +56,9 @@ public sealed class ReconnectController : IAsyncDisposable
         try
         {
             await _run;
+        }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+        {
         }
         finally
         {
@@ -91,8 +97,9 @@ public sealed class ReconnectController : IAsyncDisposable
                     SessionConnectionState.Connected,
                     DateTimeOffset.UtcNow,
                     Attempt: attempt));
-                await foreach (var _ in _session.ReadAsync(cancellationToken))
+                await foreach (var marketEvent in _session.ReadAsync(cancellationToken))
                 {
+                    _marketEvent?.Invoke(marketEvent);
                     attempt = 0;
                 }
 
@@ -120,7 +127,15 @@ public sealed class ReconnectController : IAsyncDisposable
                 }
             }
 
-            await Task.Delay(_backoff.GetDelay(attempt), cancellationToken);
+            try
+            {
+                await Task.Delay(_backoff.GetDelay(attempt), cancellationToken);
+            }
+            catch (OperationCanceledException) when (
+                cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
         }
     }
 }

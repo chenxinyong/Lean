@@ -22,6 +22,7 @@ public sealed class RawMarketDataWriter : IAsyncDisposable
     private int _pending;
     private readonly int _queueCapacity;
     private Exception? _failure;
+    private readonly bool _disposeStore;
     private int _disposed;
 
     public RawMarketDataWriter(
@@ -29,7 +30,8 @@ public sealed class RawMarketDataWriter : IAsyncDisposable
         string sourceAdapterVersion,
         int queueCapacity = 100_000,
         int batchSize = 2_000,
-        TimeSpan? flushInterval = null)
+        TimeSpan? flushInterval = null,
+        bool disposeStore = true)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceAdapterVersion);
@@ -41,6 +43,7 @@ public sealed class RawMarketDataWriter : IAsyncDisposable
         }
 
         _sourceAdapterVersion = sourceAdapterVersion;
+        _disposeStore = disposeStore;
         _batchSize = batchSize;
         _queueCapacity = queueCapacity;
         _flushInterval = flushInterval ?? TimeSpan.FromSeconds(1);
@@ -92,7 +95,10 @@ public sealed class RawMarketDataWriter : IAsyncDisposable
         _queue.Writer.TryComplete();
         _stop.TrySetResult();
         await _consumer;
-        await _store.DisposeAsync();
+        if (_disposeStore)
+        {
+            await _store.DisposeAsync();
+        }
         _shutdown.Dispose();
     }
 
@@ -104,13 +110,14 @@ public sealed class RawMarketDataWriter : IAsyncDisposable
             var batch = new List<RawMarketDataRecord>(_batchSize);
             using var timer = new PeriodicTimer(_flushInterval);
             Task<bool>? timerTask = null;
+            Task<bool>? readTask = null;
             while (true)
             {
                 timerTask ??= timer.WaitForNextTickAsync(_shutdown.Token).AsTask();
-                var waitTask = _queue.Reader
+                readTask ??= _queue.Reader
                     .WaitToReadAsync(_shutdown.Token)
                     .AsTask();
-                var completed = await Task.WhenAny(waitTask, timerTask, _stop.Task);
+                var completed = await Task.WhenAny(readTask, timerTask, _stop.Task);
                 if (completed == _stop.Task)
                 {
                     while (_queue.Reader.TryRead(out var remaining))
@@ -123,14 +130,15 @@ public sealed class RawMarketDataWriter : IAsyncDisposable
                     return;
                 }
 
-                if (completed == waitTask)
+                if (completed == readTask)
                 {
-                    if (!await waitTask)
+                    if (!await readTask)
                     {
                         await FlushAsync(batch);
                         return;
                     }
 
+                    readTask = null;
                     MarketDataEnvelope marketEvent;
                     while (batch.Count < _batchSize &&
                            _queue.Reader.TryRead(out marketEvent))
@@ -147,6 +155,8 @@ public sealed class RawMarketDataWriter : IAsyncDisposable
                     continue;
                 }
 
+                await timerTask;
+                timerTask = null;
                 await FlushAsync(batch);
                 if (_queue.Reader.Completion.IsCompleted &&
                     !_queue.Reader.TryPeek(out _))

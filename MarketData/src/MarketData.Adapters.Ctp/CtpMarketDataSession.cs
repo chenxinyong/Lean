@@ -9,18 +9,24 @@ public sealed class CtpMarketDataSession : IMarketDataSession
     private readonly FtdcMdSession _session;
     private readonly CtpMarketEventNormalizer _normalizer;
     private readonly CancellationTokenSource _disconnect = new();
+    private string? _disconnectReason;
+    private readonly Action<string>? _rejectedSnapshot;
     private int _disposed;
 
     public CtpMarketDataSession(
         CtpSettings settings,
         string flowPath,
-        InstrumentCatalog catalog)
+        InstrumentCatalog catalog,
+        Action<string>? rejectedSnapshot = null)
     {
         var connectionEvents = new CtpSessionConnectionEvents();
         connectionEvents.StateChanged = changed =>
         {
             if (changed.State == SessionConnectionState.Disconnected)
             {
+                Interlocked.Exchange(
+                    ref _disconnectReason,
+                    changed.Reason ?? "unknown");
                 _disconnect.Cancel();
             }
         };
@@ -30,6 +36,7 @@ public sealed class CtpMarketDataSession : IMarketDataSession
             events: connectionEvents);
         _normalizer = new CtpMarketEventNormalizer(
             catalog ?? throw new ArgumentNullException(nameof(catalog)));
+        _rejectedSnapshot = rejectedSnapshot;
     }
 
     public async ValueTask ConnectAsync(CancellationToken cancellationToken) =>
@@ -61,7 +68,9 @@ public sealed class CtpMarketDataSession : IMarketDataSession
                 _disconnect.IsCancellationRequested &&
                 !cancellationToken.IsCancellationRequested)
             {
-                throw new IOException("The CTP market-data session disconnected.");
+                throw new IOException(
+                    $"The CTP market-data session disconnected: " +
+                    $"{Volatile.Read(ref _disconnectReason) ?? "unknown"}");
             }
 
             if (!hasNext)
@@ -72,7 +81,9 @@ public sealed class CtpMarketDataSession : IMarketDataSession
             var events = new List<MarketDataEnvelope>(3);
             if (!_normalizer.TryNormalize(reader.Current, events, out var error))
             {
-                throw new InvalidDataException(error);
+                _rejectedSnapshot?.Invoke(
+                    error ?? "The snapshot was rejected.");
+                continue;
             }
 
             foreach (var marketEvent in events)

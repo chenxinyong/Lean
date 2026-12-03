@@ -2,5 +2,6 @@
   <ItemGroup>
     <ProjectReference Include="..\MarketData.Abstractions\MarketData.Abstractions.csproj" />
     <ProjectReference Include="..\MarketData.Core\MarketData.Core.csproj" />
+    <ProjectReference Include="..\MarketData.Aggregation\MarketData.Aggregation.csproj" />
   </ItemGroup>
 </Project>

@@ -65,6 +65,46 @@ public sealed class MinuteBarAggregator : IBarAggregator
         }
     }
 
+    public void SeedFromRaw(
+        in MarketDataEnvelope marketEvent)
+    {
+        TryProcess(marketEvent, out _);
+    }
+
+    public void SeedCumulativeBaseline(
+        in MarketDataEnvelope marketEvent)
+    {
+        if (!_instruments.TryGetValue(
+            marketEvent.Header.Instrument,
+            out var instrument))
+        {
+            if (!_catalog.TryGet(
+                marketEvent.Header.Instrument,
+                out var definition))
+            {
+                throw new InvalidOperationException(
+                    $"Instrument {marketEvent.Header.Instrument.Value} " +
+                    "is not in the catalog.");
+            }
+
+            instrument = new InstrumentState(definition);
+            _instruments[definition.Id] = instrument;
+        }
+
+        instrument.SeedCumulativeBaseline(marketEvent);
+    }
+
+    public void RestoreRevision(
+        InstrumentId instrument,
+        DateTimeOffset start,
+        int revision)
+    {
+        if (_instruments.TryGetValue(instrument, out var state))
+        {
+            state.RestoreRevision(start, revision);
+        }
+    }
+
     private static bool CompleteWithoutTransition(out BarTransition transition)
     {
         transition = default;
@@ -96,6 +136,37 @@ public sealed class MinuteBarAggregator : IBarAggregator
             _lastCumulativeVolume = null;
             _lastCumulativeTurnover = null;
             _active?.MarkGap();
+        }
+
+        public void SeedCumulativeBaseline(
+            MarketDataEnvelope marketEvent)
+        {
+            if (marketEvent.Trade is { } trade)
+            {
+                _lastCumulativeVolume = trade.CumulativeVolume;
+                _lastCumulativeTurnover = trade.CumulativeTurnover;
+                _lastTradeTime = marketEvent.Header.ExchangeTime;
+            }
+
+            if (marketEvent.State is { } state)
+            {
+                _openInterest = state.OpenInterest ?? _openInterest;
+                _settlementPrice = state.PreviousSettlement ?? _settlementPrice;
+            }
+        }
+
+        public void RestoreRevision(
+            DateTimeOffset start,
+            int revision)
+        {
+            if (_active?.Start == start)
+            {
+                _active.RestoreRevision(revision);
+            }
+            else if (_completed.TryGetValue(start, out var completed))
+            {
+                completed.RestoreRevision(revision);
+            }
         }
 
         public bool TryProcessTrade(
@@ -393,6 +464,11 @@ public sealed class MinuteBarAggregator : IBarAggregator
         public void MarkGap()
         {
             HasGap = true;
+        }
+
+        public void RestoreRevision(int revision)
+        {
+            Revision = Math.Max(Revision, revision);
         }
 
         public MarketBar ToMarketBar(bool revise = false)
