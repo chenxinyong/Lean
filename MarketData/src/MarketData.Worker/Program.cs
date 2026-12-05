@@ -39,13 +39,23 @@ builder.Services
         options.BatchSize > 0 &&
         options.HealthIntervalSeconds > 0 &&
         options.MdShards > 0 &&
+        options.MaxConsecutiveRejections > 0 &&
         options.ReconnectInitialMilliseconds > 0 &&
         options.ReconnectMaximumMilliseconds >=
             options.ReconnectInitialMilliseconds,
         "MarketData capacity, batch size, and health interval must be positive.")
     .Validate(options =>
-        options.Instruments.Length > 0,
-        "MarketData:Instruments must contain at least one contract.")
+        options.AutoDiscover || options.Instruments.Length > 0,
+        "MarketData must configure Instruments or enable AutoDiscover.")
+    .Validate(options =>
+        !options.AutoDiscover ||
+        (options.UniverseRefreshMinutes > 0 &&
+         options.ExpiryGraceDays >= 0 &&
+         options.MaxInstruments > 0 &&
+         options.SubscriptionBatchSize > 0 &&
+         !string.IsNullOrWhiteSpace(options.UniverseRegistryPath) &&
+         !string.IsNullOrWhiteSpace(options.QualityReportPath)),
+        "MarketData AutoDiscover configuration is invalid.")
     .Validate(options =>
         TimeOnly.TryParse(options.ArchiveSchedule, out _),
         "MarketData:ArchiveSchedule must be a valid time.");

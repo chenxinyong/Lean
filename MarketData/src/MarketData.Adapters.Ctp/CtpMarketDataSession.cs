@@ -6,8 +6,9 @@ namespace MarketData.Adapters.Ctp;
 
 public sealed class CtpMarketDataSession : IMarketDataSession
 {
-    private const int MaxConsecutiveRejections = 100;
+    private const int DefaultMaxConsecutiveRejections = 100;
 
+    private readonly int _maxConsecutiveRejections;
     private readonly FtdcMdSession _session;
     private readonly CtpMarketEventNormalizer _normalizer;
     private readonly CancellationTokenSource _disconnect = new();
@@ -21,8 +22,17 @@ public sealed class CtpMarketDataSession : IMarketDataSession
         string flowPath,
         InstrumentCatalog catalog,
         Action<string>? rejectedSnapshot = null,
-        MarketEventSequence? sequence = null)
+        MarketEventSequence? sequence = null,
+        int maxConsecutiveRejections = DefaultMaxConsecutiveRejections,
+        int subscriptionBatchSize = 100)
     {
+        if (maxConsecutiveRejections <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxConsecutiveRejections));
+        }
+
+        _maxConsecutiveRejections = maxConsecutiveRejections;
         var connectionEvents = new CtpSessionConnectionEvents();
         connectionEvents.StateChanged = changed =>
         {
@@ -37,7 +47,8 @@ public sealed class CtpMarketDataSession : IMarketDataSession
         _session = new FtdcMdSession(
             settings,
             flowPath,
-            events: connectionEvents);
+            events: connectionEvents,
+            subscriptionBatchSize: subscriptionBatchSize);
         _normalizer = new CtpMarketEventNormalizer(
             catalog ?? throw new ArgumentNullException(nameof(catalog)),
             sequence);
@@ -52,6 +63,27 @@ public sealed class CtpMarketDataSession : IMarketDataSession
         CancellationToken cancellationToken) =>
         await _session.SubscribeForAcknowledgmentAsync(
             instrumentId,
+            cancellationToken);
+
+    public async ValueTask UnsubscribeAsync(
+        string instrumentId,
+        CancellationToken cancellationToken) =>
+        await _session.UnsubscribeForAcknowledgmentAsync(
+            instrumentId,
+            cancellationToken);
+
+    public async ValueTask SubscribeManyAsync(
+        IReadOnlyCollection<string> instrumentIds,
+        CancellationToken cancellationToken) =>
+        await _session.SubscribeForAcknowledgmentAsync(
+            instrumentIds,
+            cancellationToken);
+
+    public async ValueTask UnsubscribeManyAsync(
+        IReadOnlyCollection<string> instrumentIds,
+        CancellationToken cancellationToken) =>
+        await _session.UnsubscribeForAcknowledgmentAsync(
+            instrumentIds,
             cancellationToken);
 
     public async IAsyncEnumerable<MarketDataEnvelope> ReadAsync(
@@ -89,7 +121,7 @@ public sealed class CtpMarketDataSession : IMarketDataSession
                 var rejected = Interlocked.Increment(ref _consecutiveRejections);
                 _rejectedSnapshot?.Invoke(
                     error ?? "The snapshot was rejected.");
-                if (rejected >= MaxConsecutiveRejections)
+                if (rejected >= _maxConsecutiveRejections)
                 {
                     throw new InvalidDataException(
                         $"CTP 行情会话连续拒绝 {rejected} 条快照" +

@@ -150,8 +150,9 @@ Step 1 实际落点：
 - [x] 全量测试：106 passed（Step 3 当时）
 - [x] Worker 冒烟 `/metrics` 已出现 `marketdata_in_session`、容量、分片 Gauge；
   未完成 TD 发现时值为 0，符合预期
-- [ ] 真实前置下验证非零值（2026-12-05 非交易时段前置关闭；待 7×24 窗口
-      `40001/40011` 或下一交易时段复测）
+- [ ] 真实前置下验证非零值（2026-12-05 17:55 7×24 登录/订阅/健康已通过；
+      但测试快照不在交易时段，归一化拒绝 4 条，待 21:00 夜盘或下一交易时段
+      用第一套 `30011/30001` 复测）
 
 ---
 
@@ -190,7 +191,7 @@ Step 1 实际落点：
       轮询 `/health` 与 `/metrics`、生成 Markdown 验证报告、PASS/NO_TICKS/FAIL 退出码
 - [x] 新增 `CtpFrontEnvironment`、TD 断开原因、TD 登录超时 EventId 3207
 - [x] Worker 致命失败后进程退出码 1（Windows SCM 可触发恢复）
-- [x] 全量测试：115 passed（Ctp 85）
+- [x] 全量测试：123 passed（Ctp 93）
 - [ ] 本地 Prometheus 实际抓取与告警规则加载（当前机器未安装 Prometheus，
       留待部署环境验证）
 
@@ -216,13 +217,23 @@ Step 1 实际落点：
 - [x] 沿用现有自定义 `BenchmarkRunner`（不额外引入 BenchmarkDotNet），
       新增 `logging-disabled` 场景：Debug `[LoggerMessage]` 在
       `IsEnabled=false` 时零分配
-- [x] 基准结果：logging-disabled 10.9M ops/s、0 B/op；minute-aggregation
-      P99 3.5 µs；raw-writer P99 145.7 ms；所有门禁通过；完整结果见
+- [x] 基准结果：logging-disabled 14.3M ops/s、0 B/op；minute-aggregation
+      P99 3.1 µs；raw-writer P99 140.8 ms；所有门禁通过；完整结果见
       `docs/observability/benchmarks.md`
 - [x] 安全：`CtpSettings.ToString` 隐藏 Password/AuthCode、脱敏 UserId/AppId；
       `CtpFrontEnvironment` 只输出环境信息
-- [x] 全量测试：115 passed
+- [x] 全量测试：123 passed
 - [ ] BenchmarkDotNet 完整矩阵（当前自定义门禁已覆盖核心热路径，可选）
+
+### 全市场自动订阅与质量报告（2026-12-05）
+
+- [x] Phase 1：按交易所全市场发现、注册表、差异日志
+- [x] Phase 2：运行中批量订阅/退订、重连恢复、4 分片
+- [x] Phase 3：订阅/接收/stale/missing/延迟/覆盖率指标与告警
+- [x] Phase 4：每日质量报告 `quality/YYYYMMDD.json`
+- [x] SimNow 7×24 实测：852 个期货、852 active、健康、0 重连；
+      7×24 测试快照不在交易时段，`NO_TICKS`
+- [ ] 真实 Tick 验证：21:00 夜盘或下一交易时段用第一套 `30011/30001`
 
 ---
 

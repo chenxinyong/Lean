@@ -75,6 +75,21 @@ public sealed class WorkerResilienceTests
     }
 
     [Test]
+    public void HealthTracksSubscriptionCompleteness()
+    {
+        var health = new WorkerHealth();
+        health.SetExpectedShardCount(1);
+        health.SetConnection(new(
+            SessionConnectionState.Connected,
+            DateTimeOffset.UtcNow));
+        health.SetUniverse(10, 9, 9, 0, 1);
+        Assert.That(health.IsHealthy, Is.False);
+
+        health.SetUniverse(10, 10, 10, 0, 0);
+        Assert.That(health.IsHealthy, Is.True);
+    }
+
+    [Test]
     public async Task AllConfiguredShardsMustBeConnected()
     {
         var path = Path.Combine(

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Text.Json;
 using MarketData.Abstractions;
 using MarketData.Adapters.Ctp;
 using MarketData.Aggregation;
@@ -28,11 +29,21 @@ public sealed class MarketDataWorker : BackgroundService
     private long _lastRawDropped;
     private long _lastBarWritten;
     private long _lastBarDropped;
+    private long _lastEventsReceived;
     private RawMarketDataWriter? _writer;
     private MinuteBarWriter? _barWriter;
     private WorkerEventRouter? _router;
     private FtdcTdSession? _tradingSession;
+    private InstrumentCatalog? _catalog;
     private readonly List<ReconnectController> _marketControllers = [];
+    private readonly Dictionary<int, ReconnectController> _shardControllers = [];
+    private readonly object _planLock = new();
+    private List<SubscriptionPlanItem> _activePlan = [];
+    private readonly Dictionary<string, SubscriptionPlanItem> _archivePlan =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly InstrumentFreshnessTracker _freshness = new();
+    private SessionCalendar[] _sessionCalendars = [];
+    private long _lastUniverseRefreshTicks;
 
     public MarketDataWorker(
         IOptions<WorkerOptions> options,
@@ -62,12 +73,14 @@ public sealed class MarketDataWorker : BackgroundService
             ResolveRelativePaths();
             _logger.LogInformation(
                 "行情采集服务启动：数据库={DatabasePath}，健康文件={HealthPath}，" +
-                "归档目录={ArchivePath}，合约=[{Instruments}]，分片={Shards}，" +
+                "归档目录={ArchivePath}，自动发现={AutoDiscover}，" +
+                "配置合约=[{Instruments}]，分片={Shards}，" +
                 "Raw 队列={RawQueue}，分钟线队列={BarQueue}，批量={BatchSize}，" +
                 "健康间隔={HealthIntervalSeconds} 秒，归档时间={ArchiveSchedule}。",
                 _options.DatabasePath,
                 _options.HealthPath,
                 _options.ArchivePath,
+                _options.AutoDiscover,
                 string.Join(", ", _options.Instruments),
                 _options.MdShards,
                 _options.RawQueueCapacity,
@@ -88,6 +101,7 @@ public sealed class MarketDataWorker : BackgroundService
             var settings = WorkerOptionsLoader.CreateCtpSettings(_options);
             _logger.LogInformation("CTP 配置：{Settings}", settings);
             var catalog = new InstrumentCatalog();
+            _catalog = catalog;
             var flowRoot = Path.Combine(
                 Path.GetTempPath(),
                 "MarketData.Worker",
@@ -100,10 +114,21 @@ public sealed class MarketDataWorker : BackgroundService
                 catalog,
                 Path.Combine(flowRoot, "td"),
                 stoppingToken);
-            var shardCount = plan
-                .Select(item => item.ShardIndex)
-                .Distinct()
-                .Count();
+            SetActivePlan(plan);
+            foreach (var item in plan)
+            {
+                _archivePlan[PlanKey(item)] = item;
+            }
+
+            _freshness.UpdatePlan(plan);
+            _sessionCalendars = BuildSessionCalendars(
+                _archivePlan.Values);
+            var shardCount = _options.AutoDiscover
+                ? _options.MdShards
+                : plan
+                    .Select(item => item.ShardIndex)
+                    .Distinct()
+                    .Count();
             discoveryActivity?.SetTag("marketdata.instruments", plan.Count);
             discoveryActivity?.SetTag("marketdata.shards", shardCount);
             _logger.LogInformation(
@@ -181,6 +206,7 @@ public sealed class MarketDataWorker : BackgroundService
                 stoppingToken);
             _logger.LogInformation("活跃分钟恢复完成，开始连接行情前置。");
             long lastTickTicks = DateTimeOffset.MinValue.Ticks;
+            long eventCount = 0;
             var archiveService = new WorkerArchiveService(
                 _store,
                 _store,
@@ -199,19 +225,21 @@ public sealed class MarketDataWorker : BackgroundService
             _metrics.UpdateConfiguration(
                 _options.RawQueueCapacity,
                 _options.BarQueueCapacity);
-            foreach (var shard in plan.GroupBy(item => item.ShardIndex))
+            foreach (var shardIndex in Enumerable.Range(0, shardCount))
             {
-                var shardItems = shard.ToArray();
+                var shardItems = plan
+                    .Where(item => item.ShardIndex == shardIndex)
+                    .ToArray();
                 var shardTag = new KeyValuePair<string, object?>(
                     "shard",
-                    shard.Key);
+                    shardIndex);
                 var generation = 0;
                 var controller = new ReconnectController(
                     () => new CtpMarketDataSession(
                         settings,
                         Path.Combine(
                             flowRoot,
-                            $"md-{shard.Key}-{Interlocked.Increment(ref generation)}"),
+                            $"md-{shardIndex}-{Interlocked.Increment(ref generation)}"),
                         catalog,
                         reason =>
                         {
@@ -222,12 +250,14 @@ public sealed class MarketDataWorker : BackgroundService
                             {
                                 MarketDataLog.SnapshotRejected(
                                     _logger,
-                                    shard.Key,
+                                    shardIndex,
                                     rejected,
                                     reason);
                             }
                         },
-                        eventSequence),
+                        eventSequence,
+                        _options.MaxConsecutiveRejections,
+                        _options.SubscriptionBatchSize),
                     new ExponentialBackoff(
                         TimeSpan.FromMilliseconds(
                             _options.ReconnectInitialMilliseconds),
@@ -235,39 +265,39 @@ public sealed class MarketDataWorker : BackgroundService
                             _options.ReconnectMaximumMilliseconds)),
                     changed =>
                     {
-                        _health.SetConnection(shard.Key, changed);
+                        _health.SetConnection(shardIndex, changed);
                         var state = DescribeConnectionState(changed.State);
                         switch (changed.State)
                         {
                             case SessionConnectionState.Connected:
                                 MarketDataLog.ShardConnected(
                                     _logger,
-                                    shard.Key,
+                                    shardIndex,
                                     changed.Attempt);
                                 break;
                             case SessionConnectionState.Disconnected:
                                 MarketDataLog.ShardDisconnected(
                                     _logger,
-                                    shard.Key,
+                                    shardIndex,
                                     changed.Attempt,
                                     changed.Reason ?? "未知原因");
                                 break;
                             case SessionConnectionState.Reconnecting:
                                 MarketDataLog.ShardReconnecting(
                                     _logger,
-                                    shard.Key,
+                                    shardIndex,
                                     changed.Attempt,
                                     changed.Reason ?? "连接中断");
                                 break;
                             case SessionConnectionState.Stopped:
                                 MarketDataLog.ShardStopped(
                                     _logger,
-                                    shard.Key);
+                                    shardIndex);
                                 break;
                             default:
                                 MarketDataLog.ShardState(
                                     _logger,
-                                    shard.Key,
+                                    shardIndex,
                                     state,
                                     changed.Attempt);
                                 break;
@@ -275,7 +305,11 @@ public sealed class MarketDataWorker : BackgroundService
 
                         if (changed.State == SessionConnectionState.Reconnecting)
                         {
-                            foreach (var item in shardItems)
+                            var reconnectItems = GetActivePlanSnapshot()
+                                .Where(item =>
+                                    item.ShardIndex == shardIndex)
+                                .ToArray();
+                            foreach (var item in reconnectItems)
                             {
                                 router.ResetCumulativeBaseline(
                                     item.Definition.Id);
@@ -284,8 +318,8 @@ public sealed class MarketDataWorker : BackgroundService
                             _metrics.Reconnects.Add(1, shardTag);
                             MarketDataLog.ReconnectBaselineReset(
                                 _logger,
-                                shard.Key,
-                                shardItems.Length);
+                                shardIndex,
+                                reconnectItems.Length);
                         }
                     },
                     marketEvent =>
@@ -294,6 +328,16 @@ public sealed class MarketDataWorker : BackgroundService
                             MarketEventKind.Trade)
                         {
                             _metrics.TicksReceived.Add(1, shardTag);
+                        }
+
+                        Interlocked.Increment(ref eventCount);
+                        if (marketEvent.Header.Kind ==
+                            MarketEventKind.InstrumentState)
+                        {
+                            _freshness.Mark(
+                                marketEvent.Header.Instrument,
+                                marketEvent.Header.ExchangeTime,
+                                marketEvent.Header.ReceiveTime);
                         }
 
                         Interlocked.Exchange(
@@ -307,9 +351,10 @@ public sealed class MarketDataWorker : BackgroundService
                 }
 
                 _marketControllers.Add(controller);
+                _shardControllers[shardIndex] = controller;
                 _logger.LogInformation(
                     "启动行情分片 {Shard}：订阅 {Count} 个合约 [{Instruments}]。",
-                    shard.Key,
+                    shardIndex,
                     shardItems.Length,
                     string.Join(
                         ", ",
@@ -317,7 +362,7 @@ public sealed class MarketDataWorker : BackgroundService
                             item.Contract.InstrumentId)));
                 using var shardActivity =
                     MarketDataDiagnostics.Source.StartActivity("shard-start");
-                shardActivity?.SetTag("marketdata.shard", shard.Key);
+                shardActivity?.SetTag("marketdata.shard", shardIndex);
                 shardActivity?.SetTag(
                     "marketdata.instruments",
                     shardItems.Length);
@@ -328,11 +373,9 @@ public sealed class MarketDataWorker : BackgroundService
                 checkpoint ?? 0,
                 0,
                 0);
-            var sessionCalendars = plan
-                .Select(item => new SessionCalendar(
-                    item.Definition.TradingSessions,
-                    ChinaFuturesSessions.TimeZone))
-                .ToArray();
+            Interlocked.Exchange(
+                ref _lastUniverseRefreshTicks,
+                DateTimeOffset.Now.UtcTicks);
             var staleTickLoggedTicks = DateTimeOffset.MinValue.Ticks;
             var lastSummaryTicks = 0L;
             while (!stoppingToken.IsCancellationRequested)
@@ -381,6 +424,10 @@ public sealed class MarketDataWorker : BackgroundService
                     _metrics.BarsDropped,
                     barMetrics.Dropped,
                     ref _lastBarDropped);
+                UpdateCounter(
+                    _metrics.EventsReceived,
+                    Interlocked.Read(ref eventCount),
+                    ref _lastEventsReceived);
                 var currentCheckpoint =
                     await _store.GetCheckpointAsync(stoppingToken) ?? 0;
                 _health.SetPersistence(
@@ -391,10 +438,70 @@ public sealed class MarketDataWorker : BackgroundService
                     Interlocked.Read(ref lastTickTicks));
                 var localNow = DateTimeOffset.Now;
                 var inSession = HasActiveSession(
-                    sessionCalendars,
+                    _sessionCalendars,
                     localNow);
+                if (_options.AutoDiscover &&
+                    localNow.UtcTicks - Interlocked.Read(
+                        ref _lastUniverseRefreshTicks) >=
+                    TimeSpan.FromMinutes(
+                        _options.UniverseRefreshMinutes).Ticks)
+                {
+                    try
+                    {
+                        await RefreshUniverseAsync(stoppingToken);
+                    }
+                    catch (OperationCanceledException)
+                        when (stoppingToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception exception)
+                    {
+                        _logger.LogWarning(
+                            exception,
+                            "合约宇宙刷新失败，继续使用当前订阅集合。");
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(
+                            ref _lastUniverseRefreshTicks,
+                            DateTimeOffset.Now.UtcTicks);
+                    }
+                }
+
+                localNow = DateTimeOffset.Now;
+                inSession = HasActiveSession(
+                    _sessionCalendars,
+                    localNow);
+                var activePlan = GetActivePlanSnapshot();
+                var freshness = _freshness.Summarize(
+                    localNow,
+                    TimeSpan.FromSeconds(60));
+                var receivingInstruments = freshness.Receiving;
+                var staleInstruments = inSession
+                    ? freshness.Stale
+                    : 0;
+                var missingInstruments = inSession
+                    ? freshness.Missing
+                    : 0;
+                var activeSubscriptions = _shardControllers.Values
+                    .Sum(controller => controller.ActiveSubscriptionCount);
+                _health.SetUniverse(
+                    activePlan.Count,
+                    activeSubscriptions,
+                    receivingInstruments,
+                    staleInstruments,
+                    missingInstruments);
+                _metrics.UpdateUniverse(
+                    activePlan.Count,
+                    activeSubscriptions,
+                    receivingInstruments,
+                    staleInstruments,
+                    missingInstruments,
+                    freshness.MaxEventLagSeconds);
+
                 _health.SetPipeline(
-                    plan.Count,
+                    activePlan.Count,
                     metrics.QueueDepth,
                     barMetrics.QueueDepth,
                     lastTick,
@@ -438,7 +545,7 @@ public sealed class MarketDataWorker : BackgroundService
                         "分钟线队列={BarQueue}/{BarCapacity}，已写入={Written}，" +
                         "丢弃={Dropped}，checkpoint={Checkpoint}，最后 tick={LastTick}，" +
                         "最后 K 线={LastBar}。",
-                        plan.Count,
+                        ActivePlanCount(),
                         metrics.QueueDepth,
                         _options.RawQueueCapacity,
                         barMetrics.QueueDepth,
@@ -483,7 +590,7 @@ public sealed class MarketDataWorker : BackgroundService
                             var archiveTimer = Stopwatch.StartNew();
                             partitionCount =
                                 await archiveService.ArchiveDayAsync(
-                                    plan,
+                                    GetArchivePlanSnapshot(),
                                     nextDay,
                                     stoppingToken);
                             archiveTimer.Stop();
@@ -495,6 +602,32 @@ public sealed class MarketDataWorker : BackgroundService
                             archiveActivity?.SetTag(
                                 "marketdata.partitions",
                                 partitionCount);
+                            try
+                            {
+                                var quality = new DailyQualityService(
+                                    _store,
+                                    _logger,
+                                    _options.QualityReportPath);
+                                var qualityReport =
+                                    await quality.BuildAsync(
+                                        nextDay,
+                                        GetArchivePlanSnapshot(),
+                                        stoppingToken);
+                                _metrics.UpdateQuality(
+                                    qualityReport.Coverage);
+                            }
+                            catch (OperationCanceledException)
+                                when (stoppingToken.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+                            catch (Exception exception)
+                            {
+                                _logger.LogWarning(
+                                    exception,
+                                    "数据质量报告生成失败：交易日 {TradingDay}。",
+                                    nextDay);
+                            }
                         }
 
                         archivedThrough = nextDay;
@@ -688,6 +821,18 @@ public sealed class MarketDataWorker : BackgroundService
             _options.ContractCachePath =
                 ResolvePath(_options.ContractCachePath);
         }
+
+        if (!string.IsNullOrWhiteSpace(_options.UniverseRegistryPath))
+        {
+            _options.UniverseRegistryPath =
+                ResolvePath(_options.UniverseRegistryPath);
+        }
+
+        if (!string.IsNullOrWhiteSpace(_options.QualityReportPath))
+        {
+            _options.QualityReportPath =
+                ResolvePath(_options.QualityReportPath);
+        }
     }
 
     private string ResolvePath(string path) =>
@@ -736,7 +881,15 @@ public sealed class MarketDataWorker : BackgroundService
             throw;
         }
 
-        _logger.LogInformation("TD 登录成功，开始按配置查询合约。");
+        _logger.LogInformation("TD 登录成功，开始查询合约。");
+        if (_options.AutoDiscover)
+        {
+            return await DiscoverUniversePlanAsync(
+                catalog,
+                cancellationToken);
+        }
+
+        _logger.LogInformation("按配置查询指定合约。");
         var discovered = new List<CtpInstrument>();
         var cachePath = WorkerOptionsLoader.ResolveContractCachePath(_options);
         if (!string.IsNullOrWhiteSpace(cachePath) &&
@@ -826,6 +979,224 @@ public sealed class MarketDataWorker : BackgroundService
         return new WorkerSubscriptionPlanner(catalog).Build(
             _options.Instruments,
             discovered,
+            _options.MdShards);
+    }
+
+    private async ValueTask RefreshUniverseAsync(
+        CancellationToken cancellationToken)
+    {
+        if (_tradingSession is null || _catalog is null)
+        {
+            return;
+        }
+
+        var discovery = new UniverseDiscoveryService(
+            _options,
+            _logger);
+        var contracts = await discovery.DiscoverAsync(
+            _tradingSession,
+            cancellationToken);
+        if (contracts.Count == 0)
+        {
+            _logger.LogWarning(
+                "全市场刷新返回 0 个合约，保留当前订阅集合。");
+            return;
+        }
+
+        var newPlan = new WorkerSubscriptionPlanner(_catalog)
+            .BuildUniverse(contracts, _options.MdShards);
+        var previousContracts = GetActivePlanSnapshot()
+            .Select(item => item.Contract)
+            .ToArray();
+        var diff = UniverseRegistry.Diff(previousContracts, contracts);
+        _logger.LogInformation(
+            "合约宇宙刷新：新增 {Added}，移除 {Removed}，元数据变更 {Changed}。",
+            diff.Added,
+            diff.Removed,
+            diff.MetadataChanged);
+
+        foreach (var pair in _shardControllers
+            .OrderBy(pair => pair.Key))
+        {
+            var desired = newPlan
+                .Where(item => item.ShardIndex == pair.Key)
+                .Select(item => item.Contract.InstrumentId)
+                .ToArray();
+            try
+            {
+                await pair.Value.ApplySubscriptionsAsync(
+                    desired,
+                    cancellationToken);
+            }
+            catch (Exception exception) when (
+                exception is not OperationCanceledException ||
+                !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "刷新分片 {Shard} 订阅失败，将在下次刷新或重连时重试。",
+                    pair.Key);
+            }
+        }
+
+        SetActivePlan(newPlan);
+        foreach (var item in newPlan)
+        {
+            _archivePlan[PlanKey(item)] = item;
+        }
+
+        _freshness.UpdatePlan(newPlan);
+        _sessionCalendars = BuildSessionCalendars(
+            _archivePlan.Values);
+        try
+        {
+            new UniverseRegistry().Save(
+                _options.UniverseRegistryPath,
+                contracts);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(
+                exception,
+                "合约宇宙注册表刷新写入失败。");
+        }
+
+        _logger.LogInformation(
+            "合约宇宙刷新完成：活跃订阅 {Count} 个合约。",
+            newPlan.Count);
+    }
+
+    private static string PlanKey(SubscriptionPlanItem item) =>
+        $"{item.Contract.ExchangeId}|{item.Contract.InstrumentId}";
+
+    private static SessionCalendar[] BuildSessionCalendars(
+        IEnumerable<SubscriptionPlanItem> plan) =>
+        plan.Select(item => new SessionCalendar(
+                item.Definition.TradingSessions,
+                ChinaFuturesSessions.TimeZone))
+            .ToArray();
+
+    private void SetActivePlan(
+        IReadOnlyCollection<SubscriptionPlanItem> plan)
+    {
+        lock (_planLock)
+        {
+            _activePlan = plan.ToList();
+        }
+    }
+
+    private IReadOnlyList<SubscriptionPlanItem> GetActivePlanSnapshot()
+    {
+        lock (_planLock)
+        {
+            return _activePlan.ToArray();
+        }
+    }
+
+    private int ActivePlanCount()
+    {
+        lock (_planLock)
+        {
+            return _activePlan.Count;
+        }
+    }
+
+    private SubscriptionPlanItem[] GetArchivePlanSnapshot() =>
+        _archivePlan.Values.ToArray();
+
+    private async ValueTask<IReadOnlyList<SubscriptionPlanItem>>
+        DiscoverUniversePlanAsync(
+            InstrumentCatalog catalog,
+            CancellationToken cancellationToken)
+    {
+        var registry = new UniverseRegistry();
+        IReadOnlyList<CtpInstrument> previous = [];
+        try
+        {
+            previous = registry.Load(_options.UniverseRegistryPath);
+            _logger.LogInformation(
+                "合约宇宙注册表已加载：{Count} 个合约。",
+                previous.Count);
+        }
+        catch (Exception exception) when (
+            exception is IOException or JsonException or InvalidDataException)
+        {
+            _logger.LogWarning(
+                exception,
+                "合约宇宙注册表读取失败，将按本次全量发现重建。");
+        }
+
+        var discovery = new UniverseDiscoveryService(
+            _options,
+            _logger);
+        IReadOnlyList<CtpInstrument> contracts;
+        var discoveredSuccessfully = true;
+        try
+        {
+            contracts = await discovery.DiscoverAsync(
+                _tradingSession!,
+                cancellationToken);
+            if (contracts.Count == 0 && previous.Count > 0)
+            {
+                throw new InvalidDataException(
+                    "全市场发现结果为空。");
+            }
+        }
+        catch (Exception exception) when (
+            previous.Count > 0 &&
+            exception is not OperationCanceledException)
+        {
+            discoveredSuccessfully = false;
+            contracts = previous;
+            _logger.LogWarning(
+                exception,
+                "全市场发现失败，使用上一次注册表的 {Count} 个合约继续启动。",
+                previous.Count);
+        }
+
+        var diff = UniverseRegistry.Diff(previous, contracts);
+        _logger.LogInformation(
+            "合约宇宙差异：新增 {Added}，移除 {Removed}，元数据变更 {Changed}。",
+            diff.Added,
+            diff.Removed,
+            diff.MetadataChanged);
+        foreach (var change in diff.Changes.Take(50))
+        {
+            _logger.LogInformation(
+                "合约宇宙变更：{Kind} {Exchange}/{Instrument}（{Detail}）。",
+                change.Kind,
+                change.Contract.ExchangeId,
+                change.Contract.InstrumentId,
+                change.Detail);
+        }
+
+        if (diff.Changes.Count > 50)
+        {
+            _logger.LogInformation(
+                "合约宇宙变更另有 {Count} 条未逐条输出。",
+                diff.Changes.Count - 50);
+        }
+
+        if (discoveredSuccessfully)
+        {
+            try
+            {
+                registry.Save(
+                    _options.UniverseRegistryPath,
+                    contracts);
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "合约宇宙注册表写入失败，本次运行仍使用内存快照。");
+            }
+        }
+
+        return new WorkerSubscriptionPlanner(catalog).BuildUniverse(
+            contracts,
             _options.MdShards);
     }
 

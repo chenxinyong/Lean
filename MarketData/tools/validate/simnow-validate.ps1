@@ -6,7 +6,22 @@
     [int]$DurationSeconds = 90,
 
     [Parameter(Mandatory = $false)]
-    [string]$OutputDirectory = ""
+    [string]$OutputDirectory = "",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$AutoDiscover,
+
+    [Parameter(Mandatory = $false)]
+    [int]$UniverseRefreshMinutes = 0,
+
+    [Parameter(Mandatory = $false)]
+    [int]$MdShards = 0,
+
+    [Parameter(Mandatory = $false)]
+    [int]$MaxConsecutiveRejections = 0,
+
+    [Parameter(Mandatory = $false)]
+    [string[]]$AutoDiscoverExchanges = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,14 +63,41 @@ $logPath = Join-Path $runDirectory "logs"
 
 $arguments = @(
     "--Serilog:Path=$logPath",
-    "--MarketData:Instruments:0=$Contract",
-    "--MarketData:Instruments:1=$Contract",
     "--MarketData:DatabasePath=$databasePath",
     "--MarketData:HealthPath=$healthPath",
     "--MarketData:ArchivePath=$archivePath",
+    "--MarketData:UniverseRegistryPath=$runDirectory\universe.json",
+    "--MarketData:QualityReportPath=$runDirectory\quality",
     "--MarketData:HealthIntervalSeconds=2",
     "--MarketData:ArchiveSchedule=23:59"
 )
+if ($AutoDiscover) {
+    $arguments += "--MarketData:AutoDiscover=true"
+    if ($AutoDiscoverExchanges.Count -gt 0) {
+        for ($index = 0; $index -lt 6; $index++) {
+            $value = if ($index -lt $AutoDiscoverExchanges.Count) {
+                $AutoDiscoverExchanges[$index]
+            }
+            else {
+                'NONE'
+            }
+            $arguments += "--MarketData:AutoDiscoverExchanges:$index=$value"
+        }
+    }
+}
+else {
+    $arguments += "--MarketData:Instruments:0=$Contract"
+    $arguments += "--MarketData:Instruments:1=$Contract"
+}
+if ($UniverseRefreshMinutes -gt 0) {
+    $arguments += "--MarketData:UniverseRefreshMinutes=$UniverseRefreshMinutes"
+}
+if ($MdShards -gt 0) {
+    $arguments += "--MarketData:MdShards=$MdShards"
+}
+if ($MaxConsecutiveRejections -gt 0) {
+    $arguments += "--MarketData:MaxConsecutiveRejections=$MaxConsecutiveRejections"
+}
 
 $startInfo = New-Object System.Diagnostics.ProcessStartInfo
 $startInfo.FileName = $workerExe
@@ -83,6 +125,7 @@ $maxTicks = 0.0
 $lastTickAge = $null
 $maxRawDropped = 0.0
 $maxBarsDropped = 0.0
+$maxRejected = 0.0
 $deadline = (Get-Date).AddSeconds($DurationSeconds)
 
 try {
@@ -124,6 +167,7 @@ try {
         $shardsConnected = 0
         $rawDropped = 0.0
         $barsDropped = 0.0
+        $rejected = 0.0
         if (-not [string]::IsNullOrWhiteSpace($metricsText)) {
             foreach ($line in ($metricsText -split "`n")) {
                 $match = [regex]::Match(
@@ -167,6 +211,13 @@ try {
                 if ($match.Success) {
                     $barsDropped += [double]$match.Groups[1].Value
                 }
+
+                $match = [regex]::Match(
+                    $line,
+                    '^marketdata_ticks_rejected_total(?:\{[^}]*\})?\s+([0-9.eE+-]+)')
+                if ($match.Success) {
+                    $rejected += [double]$match.Groups[1].Value
+                }
             }
         }
 
@@ -179,6 +230,9 @@ try {
         if ($barsDropped -gt $maxBarsDropped) {
             $maxBarsDropped = $barsDropped
         }
+        if ($rejected -gt $maxRejected) {
+            $maxRejected = $rejected
+        }
         if ($age -ge 0) {
             $lastTickAge = $age
         }
@@ -190,6 +244,7 @@ try {
             LastTickAgeSeconds = $age
             InSession = $inSession
             ShardsConnected = $shardsConnected
+            Rejected = $rejected
             RawDropped = $rawDropped
             BarsDropped = $barsDropped
         })
@@ -230,6 +285,22 @@ if (Test-Path $healthPath) {
     $healthContent = Get-Content $healthPath -Raw -Encoding UTF8
 }
 
+$logText = $logTail -join "`n"
+$runPattern = [regex]::Escape($runDirectory)
+$profilePattern = [regex]::Escape($env:USERPROFILE)
+$runPlaceholder = '%TEMP%\marketdata-simnow-<run>'
+$logText = [regex]::Replace($logText, $runPattern, $runPlaceholder)
+$logText = [regex]::Replace($logText, $profilePattern, '%USERPROFILE%')
+$healthContent = [regex]::Replace($healthContent, $runPattern, $runPlaceholder)
+$healthContent = [regex]::Replace($healthContent, $profilePattern, '%USERPROFILE%')
+if (-not [string]::IsNullOrWhiteSpace($userId)) {
+    $visible = [Math]::Min(2, $userId.Length)
+    $starCount = [Math]::Max(2, $userId.Length - $visible)
+    $maskedUser = $userId.Substring(0, $visible) + ('*' * $starCount)
+    $logText = $logText.Replace($maskedUser, '<已脱敏用户>')
+    $healthContent = $healthContent.Replace($maskedUser, '<已脱敏用户>')
+}
+
 $result = "FAIL"
 if ($sawHealthy -and $maxTicks -gt 0 -and $maxRawDropped -eq 0 -and $maxBarsDropped -eq 0) {
     $result = "PASS"
@@ -250,7 +321,8 @@ $reportPath = Join-Path $OutputDirectory (
 
 $sampleRows = $samples | ForEach-Object {
     "| $($_.Time) | $($_.Health) | $($_.Ticks) | $($_.LastTickAgeSeconds) | " +
-    "$($_.InSession) | $($_.ShardsConnected) | $($_.RawDropped) | $($_.BarsDropped) |"
+    "$($_.InSession) | $($_.ShardsConnected) | $($_.Rejected) | " +
+    "$($_.RawDropped) | $($_.BarsDropped) |"
 }
 
 $report = @"
@@ -263,20 +335,22 @@ $report = @"
 - 交易前置：$tdFront
 - Worker 退出：$workerExitCode
 - 最后 Tick 年龄（秒）：$(if ($null -eq $lastTickAge) { "无" } else { $lastTickAge })
+- 拒绝快照：$maxRejected
 - 结果：**$result**
 - 说明：NO_TICKS 表示登录/健康正常，但非交易时段可能没有 Tick；
-  FAIL（检测到队列丢弃）表示收到行情但存在数据缺失。
+  FAIL（检测到队列丢弃）表示收到行情但存在数据缺失。若 Ticks=0 且
+  Rejected>0，说明快照被交易时段/合约映射校验拒绝，查看日志 event=3301。
 
 ## 采样
 
-| 时间 | 健康 | Ticks | LastTickAge(s) | InSession | ShardsConnected | RawDropped | BarsDropped |
-| --- | --- | --- | --- | --- | --- | --- | --- |
+| 时间 | 健康 | Ticks | LastTickAge(s) | InSession | ShardsConnected | Rejected | RawDropped | BarsDropped |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
 $($sampleRows -join "`n")
 
 ## 日志尾部
 
 ~~~text
-$($logTail -join "`n")
+$logText
 ~~~
 
 ## 健康文件

@@ -21,6 +21,13 @@ public sealed class MarketDataMetrics : IDisposable
     private int _barQueueCapacity;
     private int _shardsExpected;
     private int _shardsConnected;
+    private int _subscriptionsDesired;
+    private int _subscriptionsActive;
+    private int _instrumentsReceiving;
+    private int _instrumentsStale;
+    private int _instrumentsMissing;
+    private long _maxEventLagMilliseconds;
+    private long _barCoveragePpm;
 
     public MarketDataMetrics()
     {
@@ -32,6 +39,10 @@ public sealed class MarketDataMetrics : IDisposable
             "marketdata.ticks.rejected",
             "条",
             "拒绝的行情快照数。");
+        EventsReceived = _meter.CreateCounter<long>(
+            "marketdata.events.received",
+            "条",
+            "归一化后接收的行情事件数（Trade/Quote/State）。");
         Reconnects = _meter.CreateCounter<long>(
             "marketdata.reconnects",
             "次",
@@ -115,11 +126,53 @@ public sealed class MarketDataMetrics : IDisposable
             () => Volatile.Read(ref _shardsConnected),
             "个",
             "已连接分片数。");
+        _meter.CreateObservableGauge(
+            "marketdata.subscriptions.desired",
+            () => Volatile.Read(ref _subscriptionsDesired),
+            "个",
+            "期望订阅合约数。");
+        _meter.CreateObservableGauge(
+            "marketdata.subscriptions.active",
+            () => Volatile.Read(ref _subscriptionsActive),
+            "个",
+            "已确认订阅合约数。");
+        _meter.CreateObservableGauge(
+            "marketdata.instruments.receiving",
+            () => Volatile.Read(ref _instrumentsReceiving),
+            "个",
+            "近期收到行情的合约数。");
+        _meter.CreateObservableGauge(
+            "marketdata.instruments.stale",
+            () => Volatile.Read(ref _instrumentsStale),
+            "个",
+            "超过新鲜度阈值未更新的合约数。");
+        _meter.CreateObservableGauge(
+            "marketdata.instruments.missing",
+            () => Volatile.Read(ref _instrumentsMissing),
+            "个",
+            "从未收到行情的合约数。");
+        _meter.CreateObservableGauge(
+            "marketdata.event.lag",
+            () =>
+            {
+                var milliseconds = Interlocked.Read(
+                    ref _maxEventLagMilliseconds);
+                return milliseconds / 1000d;
+            },
+            "秒",
+            "本轮采集中最大的接收时间与交易所时间差。");
+        _meter.CreateObservableGauge(
+            "marketdata.bar.coverage",
+            () => Interlocked.Read(ref _barCoveragePpm) / 1_000_000d,
+            null,
+            "最近一次每日质量报告的分钟覆盖率（0-1）。");
     }
 
     public Counter<long> TicksReceived { get; }
 
     public Counter<long> TicksRejected { get; }
+
+    public Counter<long> EventsReceived { get; }
 
     public Counter<long> Reconnects { get; }
 
@@ -140,6 +193,33 @@ public sealed class MarketDataMetrics : IDisposable
         Volatile.Write(ref _rawQueueCapacity, rawQueueCapacity);
         Volatile.Write(ref _barQueueCapacity, barQueueCapacity);
     }
+
+    public void UpdateUniverse(
+        int desired,
+        int active,
+        int receiving,
+        int stale,
+        int missing,
+        double maxEventLagSeconds)
+    {
+        Volatile.Write(ref _subscriptionsDesired, desired);
+        Volatile.Write(ref _subscriptionsActive, active);
+        Volatile.Write(ref _instrumentsReceiving, receiving);
+        Volatile.Write(ref _instrumentsStale, stale);
+        Volatile.Write(ref _instrumentsMissing, missing);
+        Interlocked.Exchange(
+            ref _maxEventLagMilliseconds,
+            (long)Math.Round(
+                Math.Max(0, maxEventLagSeconds) * 1000,
+                MidpointRounding.AwayFromZero));
+    }
+
+    public void UpdateQuality(double coverage) =>
+        Interlocked.Exchange(
+            ref _barCoveragePpm,
+            (long)Math.Round(
+                Math.Clamp(coverage, 0, 1) * 1_000_000,
+                MidpointRounding.AwayFromZero));
 
     public void UpdatePipeline(
         int rawQueueDepth,

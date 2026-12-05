@@ -40,6 +40,39 @@ public sealed class ReconnectControllerTests
     }
 
     [Test]
+    public async Task AppliesRuntimeSubscriptionAddsAndRemoves()
+    {
+        var session = new FakeSession(failAfterConnect: false);
+        await using var controller = new ReconnectController(
+            () => session,
+            new ExponentialBackoff(
+                TimeSpan.FromMilliseconds(1),
+                TimeSpan.FromMilliseconds(2),
+                new Random(1)));
+        controller.AddSubscription("RB2701");
+        await controller.StartAsync(CancellationToken.None);
+        await session.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await controller.ApplySubscriptionsAsync(
+            ["RB2701", "M2701"],
+            CancellationToken.None);
+        await controller.ApplySubscriptionsAsync(
+            ["M2701"],
+            CancellationToken.None);
+        var activeCount = controller.ActiveSubscriptionCount;
+        await controller.StopAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                session.Subscriptions,
+                Is.EquivalentTo(["M2701"]));
+            Assert.That(session.Unsubscribed, Is.EquivalentTo(["RB2701"]));
+            Assert.That(activeCount, Is.EqualTo(1));
+        });
+    }
+
+    [Test]
     public void ExponentialBackoffIsBounded()
     {
         var backoff = new ExponentialBackoff(
@@ -133,6 +166,8 @@ public sealed class ReconnectControllerTests
 
         public List<string> Subscriptions { get; } = [];
 
+        public List<string> Unsubscribed { get; } = [];
+
         public TaskCompletionSource Connected { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -146,12 +181,30 @@ public sealed class ReconnectControllerTests
             string instrumentId,
             CancellationToken cancellationToken)
         {
-            Subscriptions.Add(instrumentId);
+            if (!Subscriptions.Contains(
+                instrumentId,
+                StringComparer.OrdinalIgnoreCase))
+            {
+                Subscriptions.Add(instrumentId);
+            }
+
             if (_failAfterConnect)
             {
                 _read.Cancel();
             }
 
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask UnsubscribeAsync(
+            string instrumentId,
+            CancellationToken cancellationToken)
+        {
+            Subscriptions.RemoveAll(id => string.Equals(
+                id,
+                instrumentId,
+                StringComparison.OrdinalIgnoreCase));
+            Unsubscribed.Add(instrumentId);
             return ValueTask.CompletedTask;
         }
 

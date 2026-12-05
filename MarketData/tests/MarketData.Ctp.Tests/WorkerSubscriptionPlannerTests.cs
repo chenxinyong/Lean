@@ -46,6 +46,31 @@ public sealed class WorkerSubscriptionPlannerTests
     }
 
     [Test]
+    public void BuildsUniversePlanFromAllActiveFutures()
+    {
+        var catalog = new InstrumentCatalog();
+        var planner = new WorkerSubscriptionPlanner(catalog);
+
+        var plan = planner.BuildUniverse(
+            [
+                Contract("rb2701", "SHFE"),
+                Contract("m2701", "DCE"),
+                Contract("au2702", "SHFE") with { IsTrading = false }
+            ],
+            4);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plan, Has.Count.EqualTo(2));
+            Assert.That(plan.All(item => item.ShardIndex is >= 0 and < 4), Is.True);
+            Assert.That(
+                plan.Select(item => item.Definition.Id).Distinct().Count(),
+                Is.EqualTo(2));
+            Assert.That(catalog.Count, Is.EqualTo(2));
+        });
+    }
+
+    [Test]
     public void ResolvesCzceThreeAndFourDigitCodes()
     {
         var planner = new WorkerSubscriptionPlanner(new InstrumentCatalog());

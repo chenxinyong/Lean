@@ -17,7 +17,10 @@ public sealed class FtdcMdSession : IDisposable
     private readonly Channel<CtpTickSnapshot> _ticks;
     private readonly TimeSpan _loginTimeout;
     private readonly TimeSpan _subscriptionTimeout;
+    private readonly int _maxSubscriptionBatchSize;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _subscriptions =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _unsubscriptions =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly TaskCompletionSource<CtpLoginResult> _login =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -36,13 +39,21 @@ public sealed class FtdcMdSession : IDisposable
         int queueCapacity = 100_000,
         CtpSessionConnectionEvents? events = null,
         TimeSpan? loginTimeout = null,
-        TimeSpan? subscriptionTimeout = null)
+        TimeSpan? subscriptionTimeout = null,
+        int subscriptionBatchSize = 100)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _events = events;
         _settings.Validate();
         _loginTimeout = loginTimeout ?? DefaultLoginTimeout;
         _subscriptionTimeout = subscriptionTimeout ?? DefaultSubscriptionTimeout;
+        if (subscriptionBatchSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(subscriptionBatchSize));
+        }
+
+        _maxSubscriptionBatchSize = subscriptionBatchSize;
         if (_loginTimeout <= TimeSpan.Zero || _subscriptionTimeout <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(
@@ -111,31 +122,48 @@ public sealed class FtdcMdSession : IDisposable
         return await ReadMatchingTickAsync(instrumentId, cancellationToken);
     }
 
-    public async ValueTask SubscribeForAcknowledgmentAsync(
+    public ValueTask SubscribeForAcknowledgmentAsync(
         string instrumentId,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instrumentId);
+        return SubscribeForAcknowledgmentAsync(
+            [instrumentId],
+            cancellationToken);
+    }
+
+    public async ValueTask SubscribeForAcknowledgmentAsync(
+        IReadOnlyCollection<string> instrumentIds,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(instrumentIds);
         if (!_login.Task.IsCompletedSuccessfully)
         {
             throw new InvalidOperationException("MD 会话尚未登录，无法订阅。");
         }
 
-        var subscribed = _subscriptions.GetOrAdd(
-            instrumentId,
-            _ => new TaskCompletionSource<string>(
-                TaskCreationOptions.RunContinuationsAsynchronously));
-        if (subscribed.Task.IsCompletedSuccessfully)
+        var ids = instrumentIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var requested = new List<string>(ids.Length);
+        foreach (var instrumentId in ids)
         {
-            return;
+            var subscribed = _subscriptions.GetOrAdd(
+                instrumentId,
+                _ => new TaskCompletionSource<string>(
+                    TaskCreationOptions.RunContinuationsAsynchronously));
+            if (subscribed.Task.IsCompletedSuccessfully)
+            {
+                continue;
+            }
+
+            requested.Add(instrumentId);
         }
 
-        var result = _adapter.SubscribeMarketData([instrumentId]);
-        if (result != 0)
+        if (requested.Count == 0)
         {
-            _subscriptions.TryRemove(instrumentId, out _);
-            throw new InvalidOperationException(
-                $"行情订阅请求返回错误码 {result}（合约 {instrumentId}）。");
+            return;
         }
 
         using var timeout = new CancellationTokenSource(_subscriptionTimeout);
@@ -144,15 +172,128 @@ public sealed class FtdcMdSession : IDisposable
             timeout.Token);
         try
         {
-            await subscribed.Task.WaitAsync(linked.Token);
+            foreach (var batch in requested.Chunk(
+                _maxSubscriptionBatchSize))
+            {
+                var completions = batch
+                    .Select(instrumentId => _subscriptions[instrumentId])
+                    .ToArray();
+                var result = _adapter.SubscribeMarketData(batch);
+                if (result != 0)
+                {
+                    foreach (var instrumentId in batch)
+                    {
+                        _subscriptions.TryRemove(instrumentId, out _);
+                    }
+
+                    throw new InvalidOperationException(
+                        $"行情订阅请求返回错误码 {result}" +
+                        $"（{batch.Length} 个合约）。");
+                }
+
+                await Task.WhenAll(
+                    completions.Select(completion => completion.Task))
+                    .WaitAsync(linked.Token);
+            }
         }
         catch (OperationCanceledException) when (
             !cancellationToken.IsCancellationRequested)
         {
-            _subscriptions.TryRemove(instrumentId, out _);
             var exception = new TimeoutException(
-                $"行情订阅 {instrumentId} 超时（{_subscriptionTimeout}）。");
-            subscribed.TrySetException(exception);
+                $"行情订阅超时（{_subscriptionTimeout}，" +
+                $"{requested.Count} 个合约）。");
+            foreach (var instrumentId in requested)
+            {
+                if (_subscriptions.TryRemove(
+                    instrumentId,
+                    out var completion))
+                {
+                    completion.TrySetException(exception);
+                }
+            }
+
+            throw exception;
+        }
+    }
+
+    public ValueTask UnsubscribeForAcknowledgmentAsync(
+        string instrumentId,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(instrumentId);
+        return UnsubscribeForAcknowledgmentAsync(
+            [instrumentId],
+            cancellationToken);
+    }
+
+    public async ValueTask UnsubscribeForAcknowledgmentAsync(
+        IReadOnlyCollection<string> instrumentIds,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(instrumentIds);
+        if (!_login.Task.IsCompletedSuccessfully)
+        {
+            throw new InvalidOperationException("MD 会话尚未登录，无法退订。");
+        }
+
+        var ids = instrumentIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Where(id => _subscriptions.ContainsKey(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (ids.Length == 0)
+        {
+            return;
+        }
+
+        using var timeout = new CancellationTokenSource(_subscriptionTimeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            timeout.Token);
+        try
+        {
+            foreach (var batch in ids.Chunk(_maxSubscriptionBatchSize))
+            {
+                var completions = batch
+                    .Select(instrumentId => _unsubscriptions.GetOrAdd(
+                        instrumentId,
+                        _ => new TaskCompletionSource<string>(
+                            TaskCreationOptions.RunContinuationsAsynchronously)))
+                    .ToArray();
+                var result = _adapter.UnSubscribeMarketData(batch);
+                if (result != 0)
+                {
+                    foreach (var instrumentId in batch)
+                    {
+                        _unsubscriptions.TryRemove(instrumentId, out _);
+                    }
+
+                    throw new InvalidOperationException(
+                        $"行情退订请求返回错误码 {result}" +
+                        $"（{batch.Length} 个合约）。");
+                }
+
+                await Task.WhenAll(
+                    completions.Select(completion => completion.Task))
+                    .WaitAsync(linked.Token);
+            }
+        }
+        catch (OperationCanceledException) when (
+            !cancellationToken.IsCancellationRequested)
+        {
+            var exception = new TimeoutException(
+                $"行情退订超时（{_subscriptionTimeout}，" +
+                $"{ids.Length} 个合约）。");
+            foreach (var instrumentId in ids)
+            {
+                if (_unsubscriptions.TryRemove(
+                    instrumentId,
+                    out var completion))
+                {
+                    completion.TrySetException(exception);
+                }
+            }
+
             throw exception;
         }
     }
@@ -247,7 +388,13 @@ public sealed class FtdcMdSession : IDisposable
                 subscription.Value.TrySetException(exception);
             }
 
+            foreach (var unsubscription in _unsubscriptions)
+            {
+                unsubscription.Value.TrySetException(exception);
+            }
+
             _subscriptions.Clear();
+            _unsubscriptions.Clear();
             _events?.StateChanged?.Invoke(new(
                 SessionConnectionState.Disconnected,
                 DateTimeOffset.UtcNow,
@@ -304,6 +451,51 @@ public sealed class FtdcMdSession : IDisposable
             {
                 completion.TrySetException(new InvalidOperationException(
                     $"行情订阅 {instrumentId} 失败：" +
+                    arguments.RspInfo.GetMessage()));
+            }
+
+            return;
+        }
+
+        if (arguments.EventType == EnumOnRspType.OnRspUnSubMarketData)
+        {
+            if (arguments.Param == IntPtr.Zero)
+            {
+                if (!arguments.RspInfo.IsSuccess())
+                {
+                    var failure = new InvalidOperationException(
+                        "行情退订失败：" +
+                        arguments.RspInfo.GetMessage());
+                    foreach (var pending in _unsubscriptions)
+                    {
+                        pending.Value.TrySetException(failure);
+                    }
+
+                    _unsubscriptions.Clear();
+                }
+
+                return;
+            }
+
+            var instrumentId =
+                Conv.P2S<ThostFtdcSpecificInstrumentField>(
+                    arguments.Param).InstrumentID;
+            if (!_unsubscriptions.TryRemove(
+                instrumentId,
+                out var completion))
+            {
+                return;
+            }
+
+            if (arguments.RspInfo.IsSuccess())
+            {
+                _subscriptions.TryRemove(instrumentId, out _);
+                completion.TrySetResult(instrumentId);
+            }
+            else
+            {
+                completion.TrySetException(new InvalidOperationException(
+                    $"行情退订 {instrumentId} 失败：" +
                     arguments.RspInfo.GetMessage()));
             }
 

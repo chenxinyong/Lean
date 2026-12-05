@@ -30,6 +30,25 @@ public sealed class WorkerOptions
 
     public string[] Instruments { get; set; } = [];
 
+    public bool AutoDiscover { get; set; }
+
+    public string[] AutoDiscoverExchanges { get; set; } = [];
+
+    public int UniverseRefreshMinutes { get; set; } = 30;
+
+    public int ExpiryGraceDays { get; set; } = 1;
+
+    public int MaxInstruments { get; set; } = 2000;
+
+    public int SubscriptionBatchSize { get; set; } = 100;
+
+    public int MaxConsecutiveRejections { get; set; } = 100;
+
+    public string UniverseRegistryPath { get; set; } =
+        "data/universes/futures.json";
+
+    public string QualityReportPath { get; set; } = "quality";
+
     public int MdShards { get; set; } = 1;
 
     public int RawQueueCapacity { get; set; } = 100_000;

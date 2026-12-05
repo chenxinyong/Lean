@@ -99,3 +99,59 @@ groups:
         annotations:
           summary: "Parquet 归档 P99 超过 60 秒"
           description: "检查归档磁盘、Parquet 校验和 DuckDB 读取压力。"
+
+      - alert: MarketDataSubscriptionsIncomplete
+        expr: >
+          marketdata_subscriptions_desired > 0
+          and marketdata_subscriptions_active
+              < marketdata_subscriptions_desired
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "订阅数量不足"
+          description: "期望 {{ $labels.instance }} 个订阅，实际激活少于期望，检查 CTP 额度、订阅确认和日志。"
+
+      - alert: MarketDataInstrumentsStale
+        expr: >
+          marketdata_in_session == 1
+          and marketdata_instruments_stale > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "存在长时间未更新的合约"
+          description: "有 {{ $labels.instance }} 个合约超过 60 秒未更新，检查品种流动性和订阅状态。"
+
+      - alert: MarketDataInstrumentsMissing
+        expr: >
+          marketdata_in_session == 1
+          and marketdata_subscriptions_desired > 0
+          and marketdata_instruments_missing
+              / marketdata_subscriptions_desired > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "超过 5% 的合约从未收到行情"
+          description: "检查订阅确认、合约映射和交易所行情源。"
+
+      - alert: MarketDataEventLagHigh
+        expr: marketdata_event_lag > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "行情接收延迟超过 5 秒"
+          description: "检查网络、前置拥塞和本机时钟。"
+
+      - alert: MarketDataBarCoverageLow
+        expr: >
+          marketdata_bar_coverage > 0
+          and marketdata_bar_coverage < 0.995
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "最近交易日分钟覆盖率低于 99.5%"
+          description: "查看 quality/ 报告和缺口日志，确认是否需要补数。"

@@ -54,9 +54,12 @@ SimNow front selection matters:
 | 7x24 development | `182.254.243.31:40001` | `182.254.243.31:40011` | Trading day 16:00-09:00; non-trading day 16:00-12:00 |
 
 Using `30001/30011` outside trading hours produces MD reason `4097` and a TD
-handshake timeout; it is not a client bug. See
-[docs/observability/runbook.md](docs/observability/runbook.md) for the full matrix
-and troubleshooting table.
+handshake timeout; it is not a client bug. The 7x24 environment is suitable for
+login/subscription/health integration; its test snapshots may carry timestamps
+outside the trading session and are rejected by normalization. Validate real
+tick normalization with the first environment during the day or night session.
+See [docs/observability/runbook.md](docs/observability/runbook.md) for the full
+matrix and troubleshooting table.
 
 ## Automated Worker validation
 
@@ -78,6 +81,22 @@ $env:SIMNOW_AUTH_CODE = "0000000000000000"
 ```
 
 Exit codes: `0` PASS, `2` login/health OK but no ticks, `1` FAIL.
+
+## Full-market auto discovery
+
+Set `MarketData:AutoDiscover=true` to discover all active futures across
+SHFE, DCE, CZCE, CFFEX, INE and GFEX. New contracts are subscribed
+automatically; expired/inactive contracts are unsubscribed after
+`ExpiryGraceDays`. The registry is persisted to
+`data/universes/futures.json`, and subscription changes are applied without
+restarting the Worker. Set `MdShards` and `SubscriptionBatchSize` to stay
+within the broker's MD subscription quota.
+
+The Worker also generates a daily quality report under `quality/YYYYMMDD.json`
+with expected minutes, bar coverage, gaps and partial bars. See
+[docs/observability/universe.md](docs/observability/universe.md) for
+configuration, metrics and the 2026-12-05 validation result (852 futures,
+4 shards, 852 active subscriptions).
 
 ## Instrument catalog and sessions
 

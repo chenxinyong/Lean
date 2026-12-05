@@ -9,9 +9,10 @@
 > 本文结合 MarketData 当前已落地的 Serilog/OpenTelemetry 基础，给出下一阶段的完整方案。
 >
 > 状态（2026-12-05）：V1.1/V1.2/V1.3/V1.4 已完成；V2.0 的
-> Prometheus/Grafana/告警/Collector 配置已交付，运行时抓取待部署环境验证；
-> SimNow 数据接收验证因当前处于非交易时段、前置关闭而顺延，诊断和自动化
-> 脚本已就绪。
+> Prometheus/Grafana/告警/Collector 配置已交付，运行时抓取待部署环境验证。
+> SimNow 7×24 环境已验证登录、结算确认、全市场发现（852 个期货）、
+> 4 分片 852 个订阅和健康链路；其测试快照时间不在交易时段，归一化拒绝，
+> 真实 Tick 归一化待 21:00 夜盘或下一交易时段用第一套环境复测。
 
 ---
 
@@ -77,7 +78,7 @@
   - Prometheus `/metrics`。
   - 可选 OTLP 导出。
 - Worker `/health`：健康 200，异常 503。
-- 115 个测试通过，Worker 冒烟验证 `/metrics`、`/health`、日志分流和 TraceId 关联。
+- 123 个测试通过，Worker 冒烟验证 `/metrics`、`/health`、日志分流和 TraceId 关联。
 
 **当前缺口：**
 

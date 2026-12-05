@@ -72,6 +72,46 @@ public sealed class WorkerSubscriptionPlanner
         return result;
     }
 
+    public IReadOnlyList<SubscriptionPlanItem> BuildUniverse(
+        IReadOnlyCollection<CtpInstrument> contracts,
+        int shardCount)
+    {
+        ArgumentNullException.ThrowIfNull(contracts);
+        if (shardCount <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(shardCount));
+        }
+
+        var result = new List<SubscriptionPlanItem>(contracts.Count);
+        foreach (var contract in contracts
+            .Where(contract =>
+                contract.IsTrading &&
+                contract.Expiry.HasValue)
+            .OrderBy(
+                contract => contract.ExchangeId,
+                StringComparer.OrdinalIgnoreCase)
+            .ThenBy(
+                contract => contract.InstrumentId,
+                StringComparer.OrdinalIgnoreCase))
+        {
+            var definition = _mapper.Map(contract);
+            result.Add(new SubscriptionPlanItem(
+                contract,
+                definition,
+                CtpMdShardSet.GetShardIndex(
+                    contract.InstrumentId,
+                    shardCount)));
+        }
+
+        if (result.Count == 0)
+        {
+            throw new InvalidOperationException(
+                "全市场发现没有可交易的期货合约。");
+        }
+
+        return result;
+    }
+
     public static bool Matches(
         string requestedInstrument,
         CtpInstrument contract)

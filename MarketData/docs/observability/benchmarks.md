@@ -15,10 +15,10 @@ dotnet run --project MarketData\benchmarks\MarketData.Benchmarks `
 | snapshot-enqueue-struct | 2,762,729/s | 0.2 | 0.7 | 2.3 | 0 B |
 | snapshot-enqueue-class | 3,807,421/s | 0.1 | 0.8 | 1.9 | 0 B |
 | snapshot-enqueue-ring | 11,350,029/s | 0.1 | 0.1 | 0.2 | 0 B |
-| minute-aggregation | 661,186/s | 1.6 | 2.4 | 3.5 | 32.1 B |
-| logging-disabled | 10,910,658/s | 0.0 | 0.1 | 0.1 | 0 B |
-| raw-writer（批量 flush） | 35,458/s | 25,944.3 | 107,246.0 | 145,661.3 | 0 B |
-| raw-replay | 68,868/s | 0.0 | 0.0 | 0.0 | 0 B |
+| minute-aggregation | 662,982/s | 1.6 | 2.1 | 3.1 | 32.1 B |
+| logging-disabled | 14,297,561/s | 0.0 | 0.1 | 0.1 | 0 B |
+| raw-writer（批量 flush） | 38,141/s | 22,348.9 | 114,137.2 | 140,784.9 | 0 B |
+| raw-replay | 75,364/s | 0.0 | 0.0 | 0.0 | 0 B |
 
 ## 门禁
 

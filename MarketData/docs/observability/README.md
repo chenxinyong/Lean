@@ -8,6 +8,7 @@
 | `otel-collector.yml` | OTLP Collector 示例（Prometheus/Tempo/Loki） |
 | `runbook.md` | 告警处置与 SimNow 模拟验证步骤 |
 | `benchmarks.md` | Tick 管道、分钟聚合、日志关闭路径性能门禁 |
+| `universe.md` | 全市场自动订阅、接收监控、每日质量报告 |
 | `validation/` | SimNow 自动化验证生成的报告 |
 | `../../tools/validate/simnow-validate.ps1` | SimNow Worker 端到端自动验证脚本 |
 

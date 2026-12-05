@@ -8,11 +8,16 @@ public sealed class ReconnectController : IAsyncDisposable
     private readonly ExponentialBackoff _backoff;
     private readonly HashSet<string> _subscriptions =
         new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _activeSubscriptions =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _subscriptionLock = new();
+    private readonly SemaphoreSlim _sessionGate = new(1, 1);
     private readonly Action<ConnectionStateChanged>? _stateChanged;
     private readonly Action<MarketDataEnvelope>? _marketEvent;
     private IMarketDataSession? _session;
     private CancellationTokenSource? _stop;
     private Task? _run;
+    private bool _connected;
 
     public ReconnectController(
         Func<IMarketDataSession> sessionFactory,
@@ -30,7 +35,107 @@ public sealed class ReconnectController : IAsyncDisposable
     public void AddSubscription(string instrumentId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instrumentId);
-        _subscriptions.Add(instrumentId);
+        lock (_subscriptionLock)
+        {
+            _subscriptions.Add(instrumentId);
+        }
+    }
+
+    public void RemoveSubscription(string instrumentId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(instrumentId);
+        lock (_subscriptionLock)
+        {
+            _subscriptions.Remove(instrumentId);
+        }
+    }
+
+    public IReadOnlyCollection<string> GetSubscriptions()
+    {
+        lock (_subscriptionLock)
+        {
+            return _subscriptions.ToArray();
+        }
+    }
+
+    public int ActiveSubscriptionCount
+    {
+        get
+        {
+            lock (_subscriptionLock)
+            {
+                return _activeSubscriptions.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 用完整期望集合替换当前订阅，并对已连接会话执行增量增删。
+    /// 未连接时只更新期望集合，重连时会自动全量恢复。
+    /// </summary>
+    public async ValueTask ApplySubscriptionsAsync(
+        IReadOnlyCollection<string> desired,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(desired);
+        var desiredSet = new HashSet<string>(
+            desired,
+            StringComparer.OrdinalIgnoreCase);
+        lock (_subscriptionLock)
+        {
+            _subscriptions.Clear();
+            _subscriptions.UnionWith(desiredSet);
+        }
+
+        await _sessionGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (!_connected || _session is null)
+            {
+                return;
+            }
+
+            string[] add;
+            string[] remove;
+            lock (_subscriptionLock)
+            {
+                add = _subscriptions
+                    .Except(_activeSubscriptions, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                remove = _activeSubscriptions
+                    .Except(_subscriptions, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+            }
+
+            if (add.Length > 0)
+            {
+                await _session.SubscribeManyAsync(add, cancellationToken);
+            }
+
+            if (remove.Length > 0)
+            {
+                await _session.UnsubscribeManyAsync(
+                    remove,
+                    cancellationToken);
+            }
+
+            lock (_subscriptionLock)
+            {
+                foreach (var instrumentId in remove)
+                {
+                    _activeSubscriptions.Remove(instrumentId);
+                }
+
+                foreach (var instrumentId in add)
+                {
+                    _activeSubscriptions.Add(instrumentId);
+                }
+            }
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -87,11 +192,31 @@ public sealed class ReconnectController : IAsyncDisposable
                 Attempt: attempt));
             try
             {
-                _session = _sessionFactory();
-                await _session.ConnectAsync(cancellationToken);
-                foreach (var instrument in _subscriptions)
+                await _sessionGate.WaitAsync(cancellationToken);
+                try
                 {
-                    await _session.SubscribeAsync(instrument, cancellationToken);
+                    _session = _sessionFactory();
+                    await _session.ConnectAsync(cancellationToken);
+                    string[] desired;
+                    lock (_subscriptionLock)
+                    {
+                        desired = _subscriptions.ToArray();
+                    }
+
+                    await _session.SubscribeManyAsync(
+                        desired,
+                        cancellationToken);
+                    lock (_subscriptionLock)
+                    {
+                        _activeSubscriptions.Clear();
+                        _activeSubscriptions.UnionWith(desired);
+                    }
+
+                    _connected = true;
+                }
+                finally
+                {
+                    _sessionGate.Release();
                 }
 
                 attempt = 0;
@@ -123,10 +248,24 @@ public sealed class ReconnectController : IAsyncDisposable
             }
             finally
             {
-                if (_session is not null)
+                await _sessionGate.WaitAsync(CancellationToken.None);
+                try
                 {
-                    await _session.DisposeAsync();
-                    _session = null;
+                    _connected = false;
+                    lock (_subscriptionLock)
+                    {
+                        _activeSubscriptions.Clear();
+                    }
+
+                    if (_session is not null)
+                    {
+                        await _session.DisposeAsync();
+                        _session = null;
+                    }
+                }
+                finally
+                {
+                    _sessionGate.Release();
                 }
             }
 

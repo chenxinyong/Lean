@@ -7,7 +7,7 @@
 | 代码基线 | `master` 分支，提交 `6a88f4cb9`（platform）、`d7e20357a`（production worker） |
 | 审核范围 | `src/` 约 9,000 行 C#，`tests/` 约 2,500 行，部署脚本、配置、README |
 | 审核方式 | 全量静态代码阅读 + Release 全量测试 + 关键运行时行为实测 |
-| 测试结果 | 审核时 `73 passed / 0 failed`；修复后 `115 passed / 0 failed` |
+| 测试结果 | 审核时 `73 passed / 0 failed`；修复后 `123 passed / 0 failed` |
 | 审核结论 | **架构方向正确，但生产就绪度不足**：存在 4 个阻断级缺陷、10 个重要缺陷，当前不建议直接上生产 |
 | 修复进展 | P0-1～P0-4、P1-1～P1-10 已修复，P2 已收尾（P2-4 为性能缓解）；详见第 11 节 |
 
@@ -797,16 +797,19 @@ read: 2
 
 ### 11.1 回归结果
 
-- `dotnet test MarketData/MarketData.sln --configuration Release`：**115 passed / 0 failed**（Architecture 5、Parquet 4、DuckDB 14、Api 7、Ctp 85）。
+- `dotnet test MarketData/MarketData.sln --configuration Release`：**123 passed / 0 failed**（Architecture 5、Parquet 4、DuckDB 14、Api 7、Ctp 93）。
 - Worker 宿主冒烟测试：使用临时 DuckDB 路径和占位 CTP 配置启动 `MarketData.Worker.exe`，Kestrel 正常监听 `127.0.0.1:5080`；`GET /api/schema` 返回 200，`GET /api/bars` 返回 200（与 Worker 共享同一 DuckDB），`GET /api/stream` 返回 200 `text/event-stream` 并保持连接。
 - Worker 宿主集成测试：`WorkerHostSharesEventHubWithApiConsumer` 验证 Worker 进程内的 API 消费者与 Worker 使用同一个 `MarketEventHub` singleton。
 - 性能门禁：`dotnet run --project MarketData/benchmarks/MarketData.Benchmarks --configuration Release` 退出码 0；minute-aggregation 约 671k ops/s、P99 3.9 µs，raw-writer P99 约 164 ms（在门禁范围内）。
 - 新增回归测试覆盖：非整分钟恢复、跨 normalizer 生命周期的共享序列、checkpoint 不倒退、收到行情后断线重连、会话对齐的派生 bucket、Day 完整性、周一归档、产品交易时段、CZCE 月份匹配、Hub 丢包计数、归档 404、Worker 宿主共享 Hub、Serilog 中文文件日志、Observability DI、模块映射、TraceId/SpanId、日志文件分流、`[LoggerMessage]` EventId。
 - 性能门禁：benchmark exit 0；minute-aggregation 659k ops/s、P99 3.4 µs；raw-writer P99 189 ms，均在门禁内。
-- 日志热路径门禁（2026-12-05 复跑）：`logging-disabled` 10.9M ops/s、0 B/op；minute-aggregation P99 3.5 µs；raw-writer P99 145.7 ms；全部门禁通过。完整结果见 `docs/observability/benchmarks.md`。
+- 日志热路径门禁（2026-12-05 复跑）：`logging-disabled` 14.3M ops/s、0 B/op；minute-aggregation P99 3.1 µs；raw-writer P99 140.8 ms；全部门禁通过。完整结果见 `docs/observability/benchmarks.md`。
 - 失败退出码：TD 登录超时后 Host 正常停止，Worker 进程退出码为 1，便于 Windows SCM/容器触发恢复；本地不可达前置 75 秒复测日志出现 `event=3207` 与明确中文原因。
+- 全市场自动订阅（2026-12-05 18:30）：SimNow 7×24 全量查询 SHFE 238、DCE 232、CZCE 243、CFFEX 28、INE 63、GFEX 48，共 **852 个可交易期货**；4 个 MD 分片全部连接，`desiredSubscriptions=852`、`activeSubscriptions=852`，`/health` 健康、`reconnects=0`。7×24 测试快照时间不在交易时段，全部被归一化拒绝，因此 `Ticks=0`、`NO_TICKS`；真实 Tick 待 21:00 夜盘或下一交易时段用第一套环境验证。
+- 接收监控新增 `subscriptions.desired/active`、`instruments.receiving/stale/missing`、`event.lag`、`events.received`、`bar.coverage`；`health.json` 同步增加对应字段。
+- 每日质量报告：归档后生成 `quality/YYYYMMDD.json`，按 `ChinaFuturesSessions` 计算期望分钟、实际 bar、缺失、`has_gap`、部分质量与覆盖率；单元测试使用真实 SHFE session 验证。详见 `docs/observability/universe.md`。
 - 中文日志/监控冒烟：Worker 启动后实际生成 `marketdata-20261205.log`；`GET /metrics` 返回 Prometheus 指标（含 `marketdata_worker_healthy` 等中文 HELP）；`GET /health` 在未连接时返回 503 + 中文 JSON。
-- SimNow 验证（2026-12-05 周六 10:27）：`30001/30011` 的 TCP 端口可达，但处于非交易时段，MD 返回 4097、TD 60 秒未收到 `OnFrontConnected`。这是 SimNow 第一套环境关闭，不是客户端逻辑故障；已新增前置环境提示、TD 断开原因、EventId 3207 和自动验证脚本，待 7×24 环境窗口（`40001/40011`，16:00 后）或下一交易时段复测。详见 `docs/observability/validation/simnow-validation-20261205-1027.md`。
+- SimNow 验证（2026-12-05）：10:27 第一套 `30001/30011` 处于非交易时段，MD 返回 4097、TD 60 秒未收到 `OnFrontConnected`，不是客户端逻辑故障。17:55 改用 7×24 `40001/40011`：MD/TD 登录成功、TD 结算确认成功、`rb2612` 订阅确认、`/health` 健康；但 7×24 返回的测试快照时间为 `20261203 18:0x`，不在交易时段，归一化拒绝 4 条，结果 `NO_TICKS`。真实 Tick 归一化待 21:00 夜盘或下一交易时段用第一套环境复测。详见 `docs/observability/validation/simnow-validation-20261205-1027.md` 和 `simnow-validation-20261205-175904.md`。
 
 ### 11.2 修复清单
 

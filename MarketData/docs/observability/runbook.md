@@ -84,6 +84,11 @@ EventId：3201-3206 连接/重连，3207 TD 登录失败，3301 拒单，
   等服务窗口之外仍然连不上，这是服务端关闭，不是客户端问题。
 - 2026-12-05（周六）10:27 实测：`30001/30011` 的 MD 返回 4097，TD 60 秒
   未收到 `OnFrontConnected`；与第一套环境在非交易时段关闭一致。
+- 2026-12-05 17:55 实测 7×24 环境 `40011/40001`：MD/TD 登录成功、TD 结算
+  确认成功、`rb2612` 订阅确认、`/health` 返回健康；但 7×24 返回的快照时间为
+  `20261203 18:0x`（不在交易时段），归一化拒绝 4 条，结果为 `NO_TICKS`。
+  7×24 适合登录/订阅/健康联调，不保证可归一化的实时 Tick；真实 Tick 请在
+  21:00 夜盘或下一交易时段用第一套 `30011/30001` 验证。
 - 启动日志会打印前置所属环境，例如
   `交易前置 = tcp://182.254.243.31:30001（SimNow 第一套仿真环境（仅交易时段开放））`。
 
@@ -210,6 +215,28 @@ Get-Content "$temp\logs\marketdata\marketdata-*.log" -Tail 100
 | `FAIL`，`/health` 一直 503 | 看 `system-error` 与 `marketdata` 日志中的第一个异常 |
 | Worker 退出码 `1` | 表示致命失败（TD 超时、队列丢弃、写入失败）；按日志 `event=3905` 排查 |
 | `marketdata_raw_dropped_total` 增长 | DuckDB 写入、磁盘 IO、队列容量；这是数据缺失，必须补数 |
+
+### 3.5 全市场自动订阅
+
+开启 `MarketData:AutoDiscover=true` 后：
+
+- Worker 启动和每 `UniverseRefreshMinutes` 自动查询六个交易所的全部期货。
+- 新合约自动订阅，到期/停牌合约在 `ExpiryGraceDays` 后自动退订。
+- 注册表：`data/universes/futures.json`；删除该文件会按下一次全量发现重建。
+- 全市场约 850 个合约，建议 `MdShards=4`，单批订阅 100 个。
+- `/health` 检查 `desiredSubscriptions` 与 `activeSubscriptions`；两者不等时
+  健康为异常。
+- 详细配置、指标和实测结果见 `universe.md`。
+
+### 3.6 每日质量报告
+
+归档完成后生成 `quality/YYYYMMDD.json`，包含每个合约的期望分钟数、
+实际 bar 数、缺失分钟、`has_gap`、部分质量数量和状态。
+
+- `marketdata_bar_coverage` 是最近一次质量报告的覆盖率。
+- 覆盖率低于 99.5% 触发 `MarketDataBarCoverageLow`。
+- 当前交易日历未覆盖法定节假日；节假日覆盖率会偏低，需要后续接入
+  可配置交易日历。
 
 ## 4. 安全
 

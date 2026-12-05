@@ -39,6 +39,14 @@ public sealed class MarketDataMetricsTests
             inSession: true,
             shardsExpected: 2,
             shardsConnected: 1);
+        metrics.UpdateUniverse(
+            desired: 100,
+            active: 98,
+            receiving: 95,
+            stale: 3,
+            missing: 2,
+            maxEventLagSeconds: 1.5);
+        metrics.UpdateQuality(0.995);
 
         listener.RecordObservableInstruments();
 
@@ -74,6 +82,27 @@ public sealed class MarketDataMetricsTests
             Assert.That(
                 measurements["marketdata.shards.connected"],
                 Is.EqualTo(1));
+            Assert.That(
+                measurements["marketdata.subscriptions.desired"],
+                Is.EqualTo(100));
+            Assert.That(
+                measurements["marketdata.subscriptions.active"],
+                Is.EqualTo(98));
+            Assert.That(
+                measurements["marketdata.instruments.receiving"],
+                Is.EqualTo(95));
+            Assert.That(
+                measurements["marketdata.instruments.stale"],
+                Is.EqualTo(3));
+            Assert.That(
+                measurements["marketdata.instruments.missing"],
+                Is.EqualTo(2));
+            Assert.That(
+                measurements["marketdata.event.lag"],
+                Is.EqualTo(1.5));
+            Assert.That(
+                measurements["marketdata.bar.coverage"],
+                Is.EqualTo(0.995));
         });
     }
 }

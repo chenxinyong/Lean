@@ -22,6 +22,11 @@ public sealed class WorkerHealth
     private string? _connectionReason;
     private readonly ConcurrentDictionary<int, SessionConnectionState> _shardStates = new();
     private int _expectedShardCount;
+    private int _desiredSubscriptions;
+    private int _activeSubscriptions;
+    private int _receivingInstruments;
+    private int _staleInstruments;
+    private int _missingInstruments;
 
     public void SetExpectedShardCount(int count)
     {
@@ -90,7 +95,9 @@ public sealed class WorkerHealth
     public bool IsHealthy =>
         IsConnected &&
         Volatile.Read(ref _failure) is null &&
-        Interlocked.Read(ref _dropped) == 0;
+        Interlocked.Read(ref _dropped) == 0 &&
+        Volatile.Read(ref _activeSubscriptions) >=
+            Volatile.Read(ref _desiredSubscriptions);
 
     public bool HasFailure => Volatile.Read(ref _failure) is not null;
 
@@ -100,6 +107,30 @@ public sealed class WorkerHealth
     public int ConnectedShardCount =>
         _shardStates.Values.Count(state =>
             state == SessionConnectionState.Connected);
+
+    public void SetUniverse(
+        int desiredSubscriptions,
+        int activeSubscriptions,
+        int receivingInstruments,
+        int staleInstruments,
+        int missingInstruments)
+    {
+        Volatile.Write(
+            ref _desiredSubscriptions,
+            desiredSubscriptions);
+        Volatile.Write(
+            ref _activeSubscriptions,
+            activeSubscriptions);
+        Volatile.Write(
+            ref _receivingInstruments,
+            receivingInstruments);
+        Volatile.Write(
+            ref _staleInstruments,
+            staleInstruments);
+        Volatile.Write(
+            ref _missingInstruments,
+            missingInstruments);
+    }
 
     public async ValueTask WriteAsync(
         string path,
@@ -114,6 +145,11 @@ public sealed class WorkerHealth
             written = Interlocked.Read(ref _written),
             dropped = Interlocked.Read(ref _dropped),
             activeInstruments = Volatile.Read(ref _activeInstruments),
+            desiredSubscriptions = Volatile.Read(ref _desiredSubscriptions),
+            activeSubscriptions = Volatile.Read(ref _activeSubscriptions),
+            receivingInstruments = Volatile.Read(ref _receivingInstruments),
+            staleInstruments = Volatile.Read(ref _staleInstruments),
+            missingInstruments = Volatile.Read(ref _missingInstruments),
             rawQueueDepth = Volatile.Read(ref _rawQueueDepth),
             barQueueDepth = Volatile.Read(ref _barQueueDepth),
             reconnects = Interlocked.Read(ref _reconnects),
