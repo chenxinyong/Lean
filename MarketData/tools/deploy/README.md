@@ -123,6 +123,107 @@ Start-Service MarketDataWorker
 Get-Content .\health\worker.json
 ```
 
+## 服务化与自恢复
+
+`install-service.ps1` 现在会：
+
+- 设置 `start= auto`，系统重启后自动启动；
+- 依赖 `Tcpip/Dnscache`，避免网络栈未就绪时启动；
+- 设置 SCM 恢复策略：崩溃后 5 秒、10 秒、30 秒重试，24 小时重置计数；
+- 服务本身在致命失败时返回退出码 `1`，由 SCM 触发恢复。
+
+健康端点分两类：
+
+- `GET /live`：进程存活探针，只要 HTTP 进程能响应就返回 200；用于看门狗。
+- `GET /health`：业务就绪探针，CTP 连接、分片、订阅、队列和写入正常才返回
+  200；用于监控和告警，不用于判断进程是否死亡。
+
+### 外部看门狗
+
+`/live` 失败或进程挂起时，SCM 不会自动重启（因为进程还在）。安装一次性
+计划任务，每分钟检查一次：
+
+```powershell
+.\install-watchdog.ps1
+```
+
+看门狗连续 3 次 `/live` 失败后重启服务；维护窗口可创建
+`C:\ProgramData\MarketDataWorker\maintenance.flag` 暂停看门狗。卸载：
+
+```powershell
+Unregister-ScheduledTask -TaskName MarketDataWorkerWatchdog -Confirm:$false
+```
+
+## 生产目录与服务账户
+
+不要把数据、归档和日志放在发布目录下，否则升级会覆盖或删除：
+
+```text
+C:\MarketData\app          # publish 输出
+C:\MarketData\data         # DuckDB
+C:\MarketData\archive      # Parquet
+C:\MarketData\logs         # Serilog
+C:\MarketData\quality      # 每日质量报告
+C:\MarketData\calendars    # 交易日历
+```
+
+`appsettings.json` 使用绝对路径。服务账户需要对这些目录有读写权限；默认
+`sc.exe` 以 `LocalSystem` 运行，读取机器级环境变量。生产环境建议使用
+专用服务账户或 gMSA，并只授予上述目录和“作为服务登录”的权限。
+
+CTP 凭据只放机器级环境变量或密钥管理，不能写入 appsettings、服务
+`binPath` 参数或脚本。
+
+## 高可用拓扑
+
+当前 Worker 是**单写实例**：
+
+- DuckDB 同一时间只允许一个读写进程；
+- CTP TD 账号通常只允许一个交易会话；
+- Worker 内置 API 与采集进程共享 DuckDB 和事件 Hub。
+
+因此不能简单启动两个 Active Worker 写同一个库。推荐：
+
+### 方案 A：单机服务 + 自恢复（最低成本）
+
+- Windows Service 自动启动 + SCM 恢复 + 外部看门狗 + Prometheus 告警；
+- UPS、RAID、磁盘空间告警；
+- DuckDB/Parquet 定期备份；
+- RTO 约 1-3 分钟，RPO 为最后一次批写/队列；
+- 不解决整机、磁盘、机房故障。
+
+### 方案 B：Active-Passive（推荐生产）
+
+- 两台服务器，只有 Active 节点运行 Worker；
+- 使用 Windows Failover Cluster + 共享块存储，或 VM 复制/云盘复制；
+- 故障时先 fencing 旧节点，再移动数据盘/VIP，最后启动 Worker；
+- Standby 节点不登录 CTP TD/MD，避免账号会话冲突；
+- RTO 约 5-15 分钟，RPO 取决于磁盘复制；
+- 需要健康检查、仲裁/防脑裂、切换演练。
+
+### 方案 C：云上托管
+
+- 单实例托管组 + 持久盘 + 自动修复；
+- 跨可用区需要磁盘复制/快照恢复；
+- 密钥放 Key Vault/托管身份；
+- 读取 API 可独立扩容，但写实例仍保持单例。
+
+### 不建议：Active-Active 采集
+
+两个 Worker 同时写同一 DuckDB 会冲突；两个 TD 会话可能互踢；即使使用
+不同账号，也需要事件去重、分片归属和合并存储，复杂度高。当前阶段应保持
+**单写、多读**，而不是双写。
+
+## 升级与回滚
+
+1. 停止服务，等待队列排空；
+2. 发布新版本到版本目录；
+3. 切换 `C:\MarketData\app` 链接/路径；
+4. 启动服务，检查 `/live`、`/health`、日志和 `/metrics`；
+5. 失败则切回旧版本目录。
+
+升级前备份 DuckDB 和 `archive-state.txt`；Parquet 分区不可变，可直接保留。
+
 ## Stop and uninstall
 
 ```powershell

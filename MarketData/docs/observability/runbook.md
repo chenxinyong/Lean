@@ -4,7 +4,8 @@
 
 | 项目 | 位置 |
 | --- | --- |
-| 健康检查 | `GET http://127.0.0.1:5080/health` |
+| 存活检查 | `GET http://127.0.0.1:5080/live` |
+| 健康检查（业务就绪） | `GET http://127.0.0.1:5080/health` |
 | Prometheus 指标 | `GET http://127.0.0.1:5080/metrics` |
 | 行情查询 API | `GET http://127.0.0.1:5080/api/bars` |
 | 实时事件流 | `GET http://127.0.0.1:5080/api/stream` |

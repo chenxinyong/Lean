@@ -38,6 +38,23 @@ public sealed class WorkerHostTests
         Assert.That(await moveNext, Is.True);
     }
 
+    [Test]
+    public async Task LiveEndpointIsIndependentOfReadiness()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "MarketData.WorkerHost.Tests",
+            Guid.NewGuid().ToString("N"));
+        using var factory = new WorkerHostFactory(directory);
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/live");
+
+        Assert.That(
+            response.StatusCode,
+            Is.EqualTo(System.Net.HttpStatusCode.OK));
+    }
+
     private static MarketDataEnvelope CreateQuote() =>
         new(
             new MarketEventHeader(

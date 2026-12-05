@@ -25,6 +25,16 @@ if ($LASTEXITCODE -ne 0) {
     throw "Service creation failed with exit code $LASTEXITCODE."
 }
 
-& sc.exe config $ServiceName start= delayed-auto
+# 开机自启，并等待 TCP/IP 与 DNS 就绪。
+& sc.exe config $ServiceName start= auto
+& sc.exe config $ServiceName depend= Tcpip/Dnscache
 & sc.exe description $ServiceName "Collects neutral market data and writes DuckDB and Parquet archives."
-Write-Host "Installed $ServiceName. Configure CTP environment variables before starting."
+# SCM 恢复策略：崩溃后 5 秒、10 秒、30 秒重试，24 小时后重置计数。
+& sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/10000/restart/30000
+if ($LASTEXITCODE -ne 0) {
+    throw "Service recovery configuration failed with exit code $LASTEXITCODE."
+}
+
+Write-Host "Installed $ServiceName with automatic start and SCM recovery."
+Write-Host "Configure CTP machine-level environment variables before starting."
+& sc.exe qc $ServiceName

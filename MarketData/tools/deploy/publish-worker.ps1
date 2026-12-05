@@ -25,5 +25,7 @@ dotnet publish $project `
 
 Copy-Item (Join-Path $PSScriptRoot "install-service.ps1") $destination -Force
 Copy-Item (Join-Path $PSScriptRoot "uninstall-service.ps1") $destination -Force
+Copy-Item (Join-Path $PSScriptRoot "watchdog.ps1") $destination -Force
+Copy-Item (Join-Path $PSScriptRoot "install-watchdog.ps1") $destination -Force
 Copy-Item (Join-Path $PSScriptRoot "README.md") $destination -Force
 Write-Host "Worker published to $destination"

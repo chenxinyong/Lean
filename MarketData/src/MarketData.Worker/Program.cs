@@ -24,6 +24,12 @@ builder.Services.AddWindowsService(options =>
 {
     options.ServiceName = "MarketDataWorker";
 });
+builder.Services.Configure<HostOptions>(options =>
+{
+    options.ShutdownTimeout = TimeSpan.FromSeconds(60);
+    options.BackgroundServiceExceptionBehavior =
+        BackgroundServiceExceptionBehavior.StopHost;
+});
 builder.Services
     .AddOptions<WorkerOptions>()
     .BindConfiguration(WorkerOptions.SectionName)
@@ -100,6 +106,13 @@ builder.Services.AddHostedService<MarketDataWorker>();
 var app = builder.Build();
 app.MapMarketDataApi();
 app.MapMarketDataObservability();
+app.MapGet(
+    "/live",
+    () => Results.Ok(new
+    {
+        status = "存活",
+        updatedAt = DateTimeOffset.Now
+    }));
 app.MapGet(
     "/health",
     (WorkerHealth health) =>

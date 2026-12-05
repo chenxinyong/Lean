@@ -7,7 +7,7 @@
 | 代码基线 | `master` 分支，提交 `6a88f4cb9`（platform）、`d7e20357a`（production worker） |
 | 审核范围 | `src/` 约 9,000 行 C#，`tests/` 约 2,500 行，部署脚本、配置、README |
 | 审核方式 | 全量静态代码阅读 + Release 全量测试 + 关键运行时行为实测 |
-| 测试结果 | 审核时 `73 passed / 0 failed`；修复后 `148 passed / 0 failed` |
+| 测试结果 | 审核时 `73 passed / 0 failed`；修复后 `149 passed / 0 failed` |
 | 审核结论 | **架构方向正确，但生产就绪度不足**：存在 4 个阻断级缺陷、10 个重要缺陷，当前不建议直接上生产 |
 | 修复进展 | P0-1～P0-4、P1-1～P1-10 已修复，P2 已收尾（P2-4 为性能缓解）；详见第 11 节 |
 
@@ -797,7 +797,7 @@ read: 2
 
 ### 11.1 回归结果
 
-- `dotnet test MarketData/MarketData.sln --configuration Release`：**148 passed / 0 failed**（Architecture 5、Parquet 4、DuckDB 14、Api 7、Ctp 118）。
+- `dotnet test MarketData/MarketData.sln --configuration Release`：**149 passed / 0 failed**（Architecture 5、Parquet 4、DuckDB 14、Api 7、Ctp 119）。
 - Worker 宿主冒烟测试：使用临时 DuckDB 路径和占位 CTP 配置启动 `MarketData.Worker.exe`，Kestrel 正常监听 `127.0.0.1:5080`；`GET /api/schema` 返回 200，`GET /api/bars` 返回 200（与 Worker 共享同一 DuckDB），`GET /api/stream` 返回 200 `text/event-stream` 并保持连接。
 - Worker 宿主集成测试：`WorkerHostSharesEventHubWithApiConsumer` 验证 Worker 进程内的 API 消费者与 Worker 使用同一个 `MarketEventHub` singleton。
 - 性能门禁：`dotnet run --project MarketData/benchmarks/MarketData.Benchmarks --configuration Release` 退出码 0；minute-aggregation 约 671k ops/s、P99 3.9 µs，raw-writer P99 约 164 ms（在门禁范围内）。
