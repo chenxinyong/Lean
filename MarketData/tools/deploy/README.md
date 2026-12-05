@@ -154,6 +154,32 @@ Get-Content .\health\worker.json
 Unregister-ScheduledTask -TaskName MarketDataWorkerWatchdog -Confirm:$false
 ```
 
+## 单机服务验证
+
+以管理员身份运行：
+
+```powershell
+.\verify-single-node.ps1 `
+  -AppDirectory C:\MarketData\verify-app `
+  -ServiceName MarketDataWorkerVerify
+```
+
+脚本会使用独立服务名和测试配置：
+
+1. 安装服务并检查自动启动类型；
+2. 启动服务并等待 `/live` 返回 200；
+3. 强制杀掉服务进程，等待 SCM 恢复并检查新 PID；
+4. 停止服务，调用看门狗，确认看门狗能重新启动服务；
+5. 默认卸载测试服务并清理。
+
+脚本不会重启整机。`sc qc` 显示 `AUTO_START` 只能证明启动类型；真正的重启验证需要维护窗口执行：
+
+```powershell
+Restart-Computer
+```
+
+重启后检查 `Get-Service MarketDataWorker`、`/live`、`/health`。
+
 ## 生产目录与服务账户
 
 不要把数据、归档和日志放在发布目录下，否则升级会覆盖或删除：
