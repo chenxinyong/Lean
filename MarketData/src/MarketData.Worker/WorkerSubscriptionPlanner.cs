@@ -1,3 +1,4 @@
+using System.Globalization;
 using MarketData.Adapters.Ctp;
 using MarketData.Core;
 
@@ -31,7 +32,7 @@ public sealed class WorkerSubscriptionPlanner
         if (normalized.Length == 0)
         {
             throw new InvalidOperationException(
-                "At least one instrument is required in the subscription plan.");
+                "订阅计划至少需要一个合约。");
         }
 
         var result = new List<SubscriptionPlanItem>(normalized.Length);
@@ -43,20 +44,20 @@ public sealed class WorkerSubscriptionPlanner
             if (matches.Length == 0)
             {
                 throw new InvalidOperationException(
-                    $"Configured instrument '{requestedInstrument}' was not found.");
+                    $"未找到配置的合约“{requestedInstrument}”。");
             }
 
             if (matches.Length > 1)
             {
                 throw new InvalidOperationException(
-                    $"Configured instrument '{requestedInstrument}' is ambiguous.");
+                    $"配置的合约“{requestedInstrument}”存在多个匹配。");
             }
 
             var contract = matches[0];
             if (!contract.IsTrading)
             {
                 throw new InvalidOperationException(
-                    $"Configured instrument '{requestedInstrument}' is not trading.");
+                    $"配置的合约“{requestedInstrument}”不在交易状态。");
             }
 
             var definition = _mapper.Map(contract);
@@ -75,23 +76,80 @@ public sealed class WorkerSubscriptionPlanner
         string requestedInstrument,
         CtpInstrument contract)
     {
-        if (!contract.Expiry.HasValue)
+        ArgumentException.ThrowIfNullOrWhiteSpace(requestedInstrument);
+        var requested = requestedInstrument.Trim().ToUpperInvariant();
+        var actual = contract.InstrumentId.Trim().ToUpperInvariant();
+        if (!contract.Expiry.HasValue ||
+            !string.Equals(
+                contract.ExchangeId,
+                "CZCE",
+                StringComparison.OrdinalIgnoreCase))
         {
             return string.Equals(
-                requestedInstrument,
-                contract.InstrumentId,
+                requested,
+                actual,
                 StringComparison.OrdinalIgnoreCase);
         }
 
-        return string.Equals(
-            CtpSymbolMapper.CanonicalSymbol(
-                contract.ExchangeId,
-                contract.InstrumentId,
-                contract.Expiry.Value),
-            CtpSymbolMapper.CanonicalSymbol(
-                contract.ExchangeId,
-                requestedInstrument,
-                contract.Expiry.Value),
-            StringComparison.OrdinalIgnoreCase);
+        var requestedProduct = ProductPrefix(requested);
+        var actualProduct = ProductPrefix(actual);
+        if (!string.Equals(
+            requestedProduct,
+            actualProduct,
+            StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var suffix = requested[requestedProduct.Length..];
+        if (suffix.Length is not (3 or 4) ||
+            !suffix.All(char.IsDigit))
+        {
+            return false;
+        }
+
+        int month;
+        int year;
+        if (suffix.Length == 4)
+        {
+            year = 2000 + int.Parse(
+                suffix[..2],
+                CultureInfo.InvariantCulture);
+            month = int.Parse(
+                suffix[2..],
+                CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            month = int.Parse(
+                suffix[1..],
+                CultureInfo.InvariantCulture);
+            var candidateYear = contract.Expiry.Value.Year;
+            year = candidateYear / 10 * 10 + (suffix[0] - '0');
+            if (year < candidateYear - 5)
+            {
+                year += 10;
+            }
+            else if (year > candidateYear + 4)
+            {
+                year -= 10;
+            }
+        }
+
+        return month is >= 1 and <= 12 &&
+            contract.Expiry.Value.Month == month &&
+            contract.Expiry.Value.Year == year;
+    }
+
+    private static string ProductPrefix(string instrument)
+    {
+        var length = 0;
+        while (length < instrument.Length &&
+               char.IsLetter(instrument[length]))
+        {
+            length++;
+        }
+
+        return length == 0 ? instrument : instrument[..length];
     }
 }

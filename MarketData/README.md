@@ -46,6 +46,39 @@ The smoke test is read-only. It verifies MD and TD login, settlement confirmatio
 representative future-instrument queries, and one representative market-data subscription.
 Using targeted queries avoids SimNow rate limits on repeated full-market queries.
 
+SimNow front selection matters:
+
+| Environment | Trade front | Market front | Service window |
+| --- | --- | --- | --- |
+| First simulation | `182.254.243.31:30001` | `182.254.243.31:30011` | Trading sessions only |
+| 7x24 development | `182.254.243.31:40001` | `182.254.243.31:40011` | Trading day 16:00-09:00; non-trading day 16:00-12:00 |
+
+Using `30001/30011` outside trading hours produces MD reason `4097` and a TD
+handshake timeout; it is not a client bug. See
+[docs/observability/runbook.md](docs/observability/runbook.md) for the full matrix
+and troubleshooting table.
+
+## Automated Worker validation
+
+`tools/validate/simnow-validate.ps1` reads credentials only from `SIMNOW_*`
+environment variables, starts the Worker with temporary database/archive/log
+paths, polls `/health` and `/metrics`, and writes a Markdown report under
+`docs/observability/validation/`.
+
+```powershell
+$env:SIMNOW_BROKER_ID = "9999"
+$env:SIMNOW_USER_ID = "<user>"
+$env:SIMNOW_PASSWORD = "<password>"
+$env:SIMNOW_MD_FRONT = "tcp://182.254.243.31:40011"
+$env:SIMNOW_TD_FRONT = "tcp://182.254.243.31:40001"
+$env:SIMNOW_APP_ID = "simnow_client_test"
+$env:SIMNOW_AUTH_CODE = "0000000000000000"
+
+.\MarketData\tools\validate\simnow-validate.ps1 -Contract rb2701 -DurationSeconds 120
+```
+
+Exit codes: `0` PASS, `2` login/health OK but no ticks, `1` FAIL.
+
 ## Instrument catalog and sessions
 
 The neutral `InstrumentCatalog` creates a deterministic integer `InstrumentId` from an
@@ -175,6 +208,61 @@ writes queue, checkpoint, failure, and connection state to
 `MarketData:HealthPath`. Install or run the published executable through the host's
 Windows Service configuration as `MarketDataWorker`.
 
+## Observability
+
+The Worker and the standalone API use Microsoft.Extensions.Logging as the
+abstraction, Serilog for log sinks, and OpenTelemetry for metrics and traces.
+Chinese rolling logs are split by module and severity under `logs/`:
+
+- `logs/marketdata/marketdata-yyyyMMdd.log` — MarketData information and above
+- `logs/ctp/ctp-yyyyMMdd.log` — CTP module (reserved)
+- `logs/system/system-yyyyMMdd.log` — warnings and above
+- `logs/system/system-error-yyyyMMdd.log` — errors and above
+
+```json
+"Serilog": {
+  "Path": "logs",
+  "RetentionDays": 14,
+  "FileSizeLimitBytes": 104857600,
+  "MinimumLevel": {
+    "Default": "Information",
+    "Override": {
+      "Microsoft": "Warning",
+      "System": "Warning",
+      "Microsoft.Hosting.Lifetime": "Warning"
+    }
+  },
+  "Properties": {
+    "Application": "MarketData.Worker",
+    "Environment": "Production"
+  }
+},
+"Observability": {
+  "Enabled": true,
+  "Environment": "Production",
+  "OtlpEndpoint": ""
+}
+```
+
+Log lines use Chinese levels (`[信息]`, `[警告]`, `[错误]`, `[严重]`), the
+`[Application/Module]` header, `event=...` EventIds for source-generated key
+events, and `trace=... span=...` when an activity is active. Messages cover startup configuration, TD discovery, subscription plans,
+connect/reconnect state, rejected snapshots, queue drops, archive progress, stale
+ticks, and shutdown drain statistics. Serilog Async sinks keep the CTP callback
+thread free.
+
+The Worker hosts the API in-process and exposes:
+
+- `GET /health` — 200 when healthy, 503 otherwise.
+- `GET /metrics` — Prometheus metrics for ticks received/rejected, reconnects,
+  raw/minute-bar written/dropped, archive duration, queue depth, last-tick age,
+  worker health, checkpoint, plus ASP.NET Core, HttpClient, and .NET runtime
+  metrics.
+
+Set `Observability:OtlpEndpoint` (for example `http://127.0.0.1:4317`) to export
+metrics and traces to an OpenTelemetry Collector over gRPC OTLP. Custom traces
+cover `td-discovery`, `startup-recovery`, `shard-start`, and `archive-day`.
+
 ## Production Worker
 
 The worker now performs the complete CTP collection lifecycle:
@@ -216,7 +304,13 @@ The service installation and credential guidance are in
 ## Consumer interfaces
 
 `MarketData.Consumer` exposes in-process streams, schema metadata, and historical bar
-queries without LEAN or CTP types. `MarketData.Api` provides:
+queries without LEAN or CTP types. The production Worker hosts `MarketData.Api` in the
+same process, sharing the live DuckDB connection and event hub; the endpoints below are
+available on the Worker's Kestrel endpoints (default `127.0.0.1:5080` / `5081`).
+The standalone `MarketData.Api` remains available for offline databases and archive-only
+queries, but must not open the same live DuckDB file as the Worker.
+
+`MarketData.Api` provides:
 
 - `/api/schema`
 - `/api/stream` server-sent events with optional instrument and event-kind filters

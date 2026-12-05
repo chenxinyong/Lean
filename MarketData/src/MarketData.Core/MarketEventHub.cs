@@ -33,7 +33,7 @@ public sealed class MarketEventHub : IDisposable
             {
                 SingleWriter = false,
                 SingleReader = false,
-                FullMode = BoundedChannelFullMode.DropWrite
+                FullMode = BoundedChannelFullMode.Wait
             });
         var subscription = new MarketEventSubscription(
             channel,

@@ -63,6 +63,31 @@ public sealed class WorkerSubscriptionPlannerTests
             Does.Contain("SA705"));
     }
 
+    [Test]
+    public void MatchesCzceContractOnlyForTheRequestedMonth()
+    {
+        var contract = Contract("SA705", "CZCE") with
+        {
+            Expiry = new DateOnly(2027, 5, 15)
+        };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                WorkerSubscriptionPlanner.Matches("SA2705", contract),
+                Is.True);
+            Assert.That(
+                WorkerSubscriptionPlanner.Matches("SA705", contract),
+                Is.True);
+            Assert.That(
+                WorkerSubscriptionPlanner.Matches("SA2605", contract),
+                Is.False);
+            Assert.That(
+                WorkerSubscriptionPlanner.Matches("SA2609", contract),
+                Is.False);
+        });
+    }
+
     private static CtpInstrument Contract(string instrument, string exchange) =>
         new(
             instrument,

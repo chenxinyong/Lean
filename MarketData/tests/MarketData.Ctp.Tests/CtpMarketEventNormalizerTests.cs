@@ -49,7 +49,7 @@ public sealed class CtpMarketEventNormalizerTests
         };
 
         Assert.That(normalizer.TryNormalize(earlier, events, out var error), Is.False);
-        Assert.That(error, Does.Contain("Out-of-order"));
+        Assert.That(error, Does.Contain("乱序"));
     }
 
     [Test]
@@ -61,7 +61,7 @@ public sealed class CtpMarketEventNormalizerTests
         Assert.That(
             normalizer.TryNormalize(snapshot, [], out var error),
             Is.False);
-        Assert.That(error, Does.Contain("does not match"));
+        Assert.That(error, Does.Contain("不一致"));
     }
 
     [Test]
@@ -113,7 +113,35 @@ public sealed class CtpMarketEventNormalizerTests
         Assert.That(pipeline.Dropped, Is.EqualTo(2));
     }
 
-    private static CtpMarketEventNormalizer CreateNormalizer()
+    [Test]
+    public void SharedSequenceContinuesAcrossNormalizerLifetimes()
+    {
+        var catalog = CreateCatalog();
+        var sequence = new MarketEventSequence(41);
+        var first = new CtpMarketEventNormalizer(catalog, sequence);
+        var second = new CtpMarketEventNormalizer(catalog, sequence);
+        var events = new List<MarketDataEnvelope>();
+
+        Assert.That(
+            first.TryNormalize(CreateSnapshot(), events, out var error),
+            Is.True,
+            error);
+        Assert.That(events[0].Header.Sequence, Is.EqualTo(42));
+
+        Assert.That(
+            second.TryNormalize(
+                CreateSnapshot() with { UpdateTime = "21:30:01" },
+                events,
+                out error),
+            Is.True,
+            error);
+        Assert.That(events[0].Header.Sequence, Is.EqualTo(43));
+    }
+
+    private static CtpMarketEventNormalizer CreateNormalizer() =>
+        new(CreateCatalog());
+
+    private static InstrumentCatalog CreateCatalog()
     {
         var catalog = new InstrumentCatalog();
         var mapper = new CtpSymbolMapper(catalog);
@@ -125,7 +153,7 @@ public sealed class CtpMarketEventNormalizerTests
             1m,
             10,
             new DateOnly(2027, 1, 15)));
-        return new CtpMarketEventNormalizer(catalog);
+        return catalog;
     }
 
     private static CtpTickSnapshot CreateSnapshot() =>

@@ -17,24 +17,33 @@ public sealed record CtpSettings
     public string? AuthCode { get; init; }
 
     public override string ToString() =>
-        $"CtpSettings {{ BrokerId = {BrokerId}, " +
-        $"UserId = {Mask(UserId)}, Password = [REDACTED], " +
-        $"MarketDataFrontAddress = {MarketDataFrontAddress}, " +
-        $"TradingFrontAddress = {TradingFrontAddress}, " +
-        $"AppId = {Mask(AppId)}, AuthCode = [REDACTED] }}";
+        $"CTP 配置 {{ 经纪商 = {BrokerId}, " +
+        $"用户 = {Mask(UserId)}, 密码 = [已隐藏], " +
+        $"行情前置 = {MarketDataFrontAddress}（{CtpFrontEnvironment.Describe(MarketDataFrontAddress)}）, " +
+        $"交易前置 = {TradingFrontAddress}（{CtpFrontEnvironment.Describe(TradingFrontAddress)}）, " +
+        $"AppId = {Mask(AppId)}, AuthCode = [已隐藏] }}";
 
     public void Validate()
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(BrokerId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(UserId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(Password);
-        ArgumentException.ThrowIfNullOrWhiteSpace(MarketDataFrontAddress);
-        ArgumentException.ThrowIfNullOrWhiteSpace(TradingFrontAddress);
+        Require(BrokerId, "BrokerId");
+        Require(UserId, "UserId");
+        Require(Password, "Password");
+        Require(MarketDataFrontAddress, "MdFront");
+        Require(TradingFrontAddress, "TdFront");
 
         if (!string.IsNullOrWhiteSpace(AppId) != !string.IsNullOrWhiteSpace(AuthCode))
         {
             throw new InvalidOperationException(
-                "AppId and AuthCode must either both be provided or both be omitted.");
+                "AppId 与 AuthCode 必须同时提供或同时省略。");
+        }
+    }
+
+    private static void Require(string? value, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new InvalidOperationException(
+                $"缺少必需的 CTP 配置：{name}。");
         }
     }
 
@@ -42,7 +51,7 @@ public sealed record CtpSettings
     {
         if (string.IsNullOrWhiteSpace(value))
         {
-            return "<not-configured>";
+            return "<未配置>";
         }
 
         var visible = Math.Min(2, value.Length);

@@ -18,21 +18,21 @@ public sealed class InstrumentCatalog
             throw new ArgumentOutOfRangeException(
                 nameof(instrument),
                 instrument.Id.Value,
-                "Instrument identifiers must be positive.");
+                "合约 ID 必须为正数。");
         }
 
         if (_definitionsById.TryGetValue(instrument.Id, out var existingId) &&
             existingId.Key != instrument.Key)
         {
             throw new InvalidOperationException(
-                $"Instrument id {instrument.Id.Value} is already assigned to another key.");
+                $"合约 ID {instrument.Id.Value} 已分配给其他合约键。");
         }
 
         if (_idsByKey.TryGetValue(instrument.Key, out var existingKey) &&
             existingKey != instrument.Id)
         {
             throw new InvalidOperationException(
-                $"Instrument key '{instrument.Key}' is already assigned to another id.");
+                $"合约键“{instrument.Key}”已分配给其他 ID。");
         }
 
         _definitionsById[instrument.Id] = instrument;
@@ -60,8 +60,8 @@ public sealed class InstrumentCatalog
         if (instrument.Id != expectedId)
         {
             throw new InvalidOperationException(
-                $"Instrument id {instrument.Id.Value} does not match the stable id " +
-                $"{expectedId.Value} for key '{instrument.Key}'.");
+                $"合约 ID {instrument.Id.Value} 与合约键“{instrument.Key}”的稳定 ID " +
+                $"{expectedId.Value} 不一致。");
         }
 
         return AddOrUpdate(instrument);
@@ -75,7 +75,7 @@ public sealed class InstrumentCatalog
         if (!_definitionsById.ContainsKey(mapping.Instrument))
         {
             throw new InvalidOperationException(
-                $"Instrument {mapping.Instrument.Value} is not present in the catalog.");
+                $"合约 {mapping.Instrument.Value} 不在合约目录中。");
         }
 
         var mappingKey = SupplierMappingKey(
@@ -86,8 +86,8 @@ public sealed class InstrumentCatalog
             existing != mapping.Instrument)
         {
             throw new InvalidOperationException(
-                $"Supplier symbol '{mapping.Symbol}' from {mapping.Source}/{mapping.Exchange} " +
-                "is already assigned to another instrument.");
+                $"供应商符号“{mapping.Symbol}”（{mapping.Source}/{mapping.Exchange}）" +
+                "已分配给其他合约。");
         }
 
         _supplierMappings[mappingKey] = mapping.Instrument;

@@ -204,7 +204,7 @@ public static class WorkerOptionsLoader
         !string.IsNullOrWhiteSpace(value)
             ? value
             : throw new InvalidOperationException(
-                $"Required CTP setting '{name}' is not configured.");
+                $"缺少必需的 CTP 配置：{name}。");
 
     private static string? First(params string?[] values) =>
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));

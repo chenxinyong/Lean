@@ -65,6 +65,16 @@ public sealed class WorkerResilienceTests
     }
 
     [Test]
+    public void ReportsFailureForProcessExitCode()
+    {
+        var health = new WorkerHealth();
+
+        Assert.That(health.HasFailure, Is.False);
+        health.SetFailure(new InvalidOperationException("fatal"));
+        Assert.That(health.HasFailure, Is.True);
+    }
+
+    [Test]
     public async Task AllConfiguredShardsMustBeConnected()
     {
         var path = Path.Combine(

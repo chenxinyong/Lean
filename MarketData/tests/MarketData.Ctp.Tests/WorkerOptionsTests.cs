@@ -55,7 +55,7 @@ public sealed class WorkerOptionsTests
                 },
                 loadLocalConfiguration: false));
 
-        Assert.That(exception!.Message, Does.Match("Required CTP setting"));
+        Assert.That(exception!.Message, Does.Match("缺少必需的 CTP 配置"));
     }
 
     [Test]

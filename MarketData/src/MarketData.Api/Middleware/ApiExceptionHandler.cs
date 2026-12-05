@@ -17,7 +17,7 @@ public sealed class ApiExceptionHandler(
             return false;
         }
 
-        logger.LogWarning(exception, "Rejected invalid market-data request.");
+        logger.LogWarning(exception, "拒绝无效的行情请求。");
         var status = exception is KeyNotFoundException
             ? StatusCodes.Status404NotFound
             : StatusCodes.Status400BadRequest;
@@ -25,11 +25,11 @@ public sealed class ApiExceptionHandler(
         httpContext.Response.ContentType = "application/problem+json";
         await Results.Problem(
             title: status == StatusCodes.Status404NotFound
-                ? "Market-data resource not found"
-                : "Invalid market-data request",
+                ? "未找到行情资源"
+                : "无效的行情请求",
             detail: status == StatusCodes.Status404NotFound
-                ? "The requested archive partition does not exist."
-                : "The supplied instrument, resolution, or time range is invalid.",
+                ? "请求的归档分区不存在。"
+                : "提供的 instrumentId、resolution 或时间范围无效。",
             statusCode: status,
             instance: httpContext.Request.Path).ExecuteAsync(httpContext);
         return true;

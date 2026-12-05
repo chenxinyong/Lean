@@ -176,7 +176,9 @@ public sealed class DuckDbRawMarketDataStore :
             appender.Close();
             await SaveCheckpointCoreAsync(maxSequence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            _lastCheckpointSequence = maxSequence;
+            _lastCheckpointSequence = Math.Max(
+                _lastCheckpointSequence ?? 0,
+                maxSequence);
         }
         finally
         {
@@ -238,7 +240,6 @@ public sealed class DuckDbRawMarketDataStore :
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            _lastCheckpointSequence = await ReadCheckpointCoreAsync(cancellationToken);
             return _lastCheckpointSequence;
         }
         finally
@@ -373,7 +374,7 @@ public sealed class DuckDbRawMarketDataStore :
                     bar.Start >= end)
                 {
                     throw new ArgumentException(
-                        "Replacement bars must belong to the requested instrument and range.",
+                        "替换 K 线必须属于请求的合约和范围。",
                         nameof(bars));
                 }
 
@@ -427,7 +428,7 @@ public sealed class DuckDbRawMarketDataStore :
                     bar.Start >= end)
                 {
                     throw new ArgumentException(
-                        "Derived bars must match the requested instrument, resolution, and range.",
+                        "派生 K 线必须匹配请求的合约、分辨率和范围。",
                         nameof(bars));
                 }
 
@@ -575,9 +576,15 @@ public sealed class DuckDbRawMarketDataStore :
         await using var command = _connection!.CreateCommand();
         command.CommandText =
             """
-            SELECT event_sequence
-            FROM market_checkpoints
-            WHERE checkpoint_name = 'raw-events';
+            SELECT MAX(value)
+            FROM (
+                SELECT event_sequence AS value
+                FROM market_checkpoints
+                WHERE checkpoint_name = 'raw-events'
+                UNION ALL
+                SELECT MAX(event_sequence) AS value
+                FROM market_raw_events
+            );
             """;
         var result = await command.ExecuteScalarAsync(cancellationToken);
         return result is null or DBNull ? null : Convert.ToInt64(result);
@@ -612,7 +619,7 @@ public sealed class DuckDbRawMarketDataStore :
         if (bar.Resolution != BarResolution.Minute)
         {
             throw new ArgumentException(
-                $"Expected one-minute bar but received {bar.Resolution}.",
+                $"期望分钟 K 线，但收到 {bar.Resolution}。",
                 nameof(bar));
         }
 
@@ -735,17 +742,17 @@ public sealed class DuckDbRawMarketDataStore :
             {
                 MarketEventKind.Trade => new MarketDataEnvelope(
                     Header,
-                    Trade ?? throw new JsonException("Missing trade payload.")),
+                    Trade ?? throw new JsonException("缺少 Trade 数据。")),
                 MarketEventKind.Quote => new MarketDataEnvelope(
                     Header,
-                    Quote ?? throw new JsonException("Missing quote payload.")),
+                    Quote ?? throw new JsonException("缺少 Quote 数据。")),
                 MarketEventKind.Depth => new MarketDataEnvelope(
                     Header,
-                    Depth ?? throw new JsonException("Missing depth payload.")),
+                    Depth ?? throw new JsonException("缺少 Depth 数据。")),
                 MarketEventKind.InstrumentState => new MarketDataEnvelope(
                     Header,
-                    State ?? throw new JsonException("Missing instrument-state payload.")),
-                _ => throw new JsonException($"Unsupported event kind {Header.Kind}.")
+                    State ?? throw new JsonException("缺少 InstrumentState 数据。")),
+                _ => throw new JsonException($"不支持的事件类型：{Header.Kind}。")
             };
     }
 }

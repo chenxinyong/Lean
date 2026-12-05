@@ -1,5 +1,6 @@
 using MarketData.Abstractions;
 using MarketData.Aggregation;
+using MarketData.Core;
 using NUnit.Framework;
 
 namespace MarketData.Ctp.Tests;
@@ -117,6 +118,106 @@ public sealed class DerivedBarAggregatorTests
     }
 
     [Test]
+    public void AlignsBucketsToSessionStartWhenRangeStartsMidSession()
+    {
+        var aggregator = new DerivedBarAggregator(Catalog());
+        var minutes = Minutes(
+            new DateTimeOffset(2026, 12, 3, 9, 3, 0, TimeSpan.FromHours(8)),
+            2,
+            "Morning-1");
+
+        var fiveMinute = aggregator
+            .Aggregate(minutes)
+            .Single(bar => bar.Resolution == BarResolution.FiveMinutes);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                fiveMinute.Start,
+                Is.EqualTo(new DateTimeOffset(
+                    2026,
+                    12,
+                    3,
+                    9,
+                    0,
+                    0,
+                    TimeSpan.FromHours(8))));
+            Assert.That(
+                fiveMinute.End,
+                Is.EqualTo(new DateTimeOffset(
+                    2026,
+                    12,
+                    3,
+                    9,
+                    5,
+                    0,
+                    TimeSpan.FromHours(8))));
+            Assert.That(fiveMinute.IsComplete, Is.False);
+            Assert.That(fiveMinute.Quality, Is.EqualTo(DataQuality.Partial));
+        });
+    }
+
+    [Test]
+    public void MarksDayCompleteOnlyWhenEverySessionIsCovered()
+    {
+        var aggregator = new DerivedBarAggregator(Catalog());
+        var night = Minutes(
+            new DateTimeOffset(2026, 12, 2, 21, 0, 0, TimeSpan.FromHours(8)),
+            120,
+            "Night",
+            new DateOnly(2026, 12, 3));
+        var morning1 = Minutes(
+            new DateTimeOffset(2026, 12, 3, 9, 0, 0, TimeSpan.FromHours(8)),
+            75,
+            "Morning-1",
+            new DateOnly(2026, 12, 3));
+        var morning2 = Minutes(
+            new DateTimeOffset(2026, 12, 3, 10, 30, 0, TimeSpan.FromHours(8)),
+            60,
+            "Morning-2",
+            new DateOnly(2026, 12, 3));
+        var afternoon = Minutes(
+            new DateTimeOffset(2026, 12, 3, 13, 30, 0, TimeSpan.FromHours(8)),
+            90,
+            "Afternoon",
+            new DateOnly(2026, 12, 3));
+
+        var fullDay = aggregator
+            .Aggregate([.. night, .. morning1, .. morning2, .. afternoon])
+            .Single(bar => bar.Resolution == BarResolution.Day);
+        var partialDay = aggregator
+            .Aggregate([.. night, .. morning1])
+            .Single(bar => bar.Resolution == BarResolution.Day);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(fullDay.IsComplete, Is.True);
+            Assert.That(
+                fullDay.Start,
+                Is.EqualTo(new DateTimeOffset(
+                    2026,
+                    12,
+                    2,
+                    21,
+                    0,
+                    0,
+                    TimeSpan.FromHours(8))));
+            Assert.That(
+                fullDay.End,
+                Is.EqualTo(new DateTimeOffset(
+                    2026,
+                    12,
+                    3,
+                    15,
+                    0,
+                    0,
+                    TimeSpan.FromHours(8))));
+            Assert.That(partialDay.IsComplete, Is.False);
+            Assert.That(partialDay.HasGap, Is.True);
+        });
+    }
+
+    [Test]
     public void CarriesRevisionAndCorrectedQuality()
     {
         var minutes = Minutes(
@@ -140,6 +241,29 @@ public sealed class DerivedBarAggregatorTests
             Assert.That(fiveMinute.HasGap, Is.True);
             Assert.That(fiveMinute.Quality, Is.EqualTo(DataQuality.Corrected));
         });
+    }
+
+    private static InstrumentCatalog Catalog()
+    {
+        var catalog = new InstrumentCatalog();
+        var key = new InstrumentKey(
+            "CN",
+            "SHFE",
+            "RB",
+            "RB2701",
+            SecurityType.Future,
+            "CNY",
+            new DateOnly(2027, 1, 15));
+        catalog.AddOrUpdate(new InstrumentDefinition(
+            new InstrumentId(1),
+            key,
+            1m,
+            10m,
+            1,
+            null,
+            null,
+            ChinaFuturesSessions.CreateSessions("SHFE", "RB")));
+        return catalog;
     }
 
     private static MarketBar[] Minutes(

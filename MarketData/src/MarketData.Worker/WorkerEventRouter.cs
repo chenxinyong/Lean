@@ -31,14 +31,10 @@ public sealed class WorkerEventRouter
         if (!_rawWriter.TryWrite(marketEvent))
         {
             throw new IOException(
-                "The raw market-data writer rejected an event.");
+                "Raw 行情写入器拒绝了事件。");
         }
 
-        if (!_eventHub.Publish(marketEvent))
-        {
-            throw new IOException(
-                "A market-data consumer queue dropped an event.");
-        }
+        _eventHub.Publish(marketEvent);
         lock (_aggregationGate)
         {
             if (_aggregator.TryProcess(marketEvent, out var transition))
@@ -51,6 +47,8 @@ public sealed class WorkerEventRouter
     }
 
     internal MinuteBarAggregator Aggregator => _aggregator;
+
+    public long DroppedConsumerEvents => _eventHub.GetMetrics().Dropped;
 
     public void ResetCumulativeBaseline(InstrumentId instrument)
     {
@@ -76,7 +74,7 @@ public sealed class WorkerEventRouter
         if (bar.HasValue && !_barWriter.TryWrite(bar.Value))
         {
             throw new IOException(
-                "The minute-bar writer rejected a bar.");
+                "分钟线写入器拒绝了 K 线。");
         }
     }
 }

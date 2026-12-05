@@ -6,18 +6,22 @@ namespace MarketData.Adapters.Ctp;
 
 public sealed class CtpMarketDataSession : IMarketDataSession
 {
+    private const int MaxConsecutiveRejections = 100;
+
     private readonly FtdcMdSession _session;
     private readonly CtpMarketEventNormalizer _normalizer;
     private readonly CancellationTokenSource _disconnect = new();
     private string? _disconnectReason;
     private readonly Action<string>? _rejectedSnapshot;
+    private int _consecutiveRejections;
     private int _disposed;
 
     public CtpMarketDataSession(
         CtpSettings settings,
         string flowPath,
         InstrumentCatalog catalog,
-        Action<string>? rejectedSnapshot = null)
+        Action<string>? rejectedSnapshot = null,
+        MarketEventSequence? sequence = null)
     {
         var connectionEvents = new CtpSessionConnectionEvents();
         connectionEvents.StateChanged = changed =>
@@ -35,7 +39,8 @@ public sealed class CtpMarketDataSession : IMarketDataSession
             flowPath,
             events: connectionEvents);
         _normalizer = new CtpMarketEventNormalizer(
-            catalog ?? throw new ArgumentNullException(nameof(catalog)));
+            catalog ?? throw new ArgumentNullException(nameof(catalog)),
+            sequence);
         _rejectedSnapshot = rejectedSnapshot;
     }
 
@@ -81,11 +86,20 @@ public sealed class CtpMarketDataSession : IMarketDataSession
             var events = new List<MarketDataEnvelope>(3);
             if (!_normalizer.TryNormalize(reader.Current, events, out var error))
             {
+                var rejected = Interlocked.Increment(ref _consecutiveRejections);
                 _rejectedSnapshot?.Invoke(
                     error ?? "The snapshot was rejected.");
+                if (rejected >= MaxConsecutiveRejections)
+                {
+                    throw new InvalidDataException(
+                        $"CTP 行情会话连续拒绝 {rejected} 条快照" +
+                        $"（最后错误：{error}），将触发重连。");
+                }
+
                 continue;
             }
 
+            Interlocked.Exchange(ref _consecutiveRejections, 0);
             foreach (var marketEvent in events)
             {
                 yield return marketEvent;

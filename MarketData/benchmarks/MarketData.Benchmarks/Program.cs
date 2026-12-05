@@ -6,6 +6,7 @@ using MarketData.Benchmarks;
 using MarketData.Core;
 using MarketData.Persistence.DuckDB;
 using MarketData.Storage;
+using Microsoft.Extensions.Logging.Abstractions;
 
 internal static class Program
 {
@@ -22,7 +23,8 @@ internal static class Program
             RunSnapshotStruct(runner, generator, operations),
             RunSnapshotClass(runner, generator, operations),
             RunSnapshotRing(runner, generator, operations),
-            RunMinuteAggregation(runner, generator, operations)
+            RunMinuteAggregation(runner, generator, operations),
+            RunDisabledLogging(runner, operations)
         };
         results.Add(await RunWriterAsync(generator, Math.Min(operations, 50_000)));
         results.Add(await RunReplayAsync(generator, Math.Min(operations, 20_000)));
@@ -59,6 +61,17 @@ internal static class Program
 
         return failures.Count == 0 ? 0 : 1;
     }
+
+    private static BenchmarkResult RunDisabledLogging(
+        BenchmarkRunner runner,
+        int operations) =>
+        runner.Run(
+            "logging-disabled",
+            operations,
+            index => LoggingBenchmarks.Tick(
+                NullLogger.Instance,
+                index,
+                index * 0.01));
 
     private static BenchmarkResult RunSnapshotStruct(
         BenchmarkRunner runner,

@@ -25,55 +25,93 @@ public static class ChinaFuturesSessions
         exchange = exchange.ToUpperInvariant();
         product = product.ToUpperInvariant();
         var night = GetNightSession(exchange, product);
-        var day = CreateDaySessions();
+        var day = CreateDaySessions(exchange, product);
         return night is { } value
             ? [value, .. day]
             : day;
     }
 
-    private static TradingSession? GetNightSession(string exchange, string product)
-    {
-        if (!HasNightSession(exchange, product))
-        {
-            return null;
-        }
-
-        var end = ProductIsLateNight(product)
-            ? new TimeOnly(2, 30)
-            : new TimeOnly(23, 0);
-        return new TradingSession(
-            "Night",
-            new TimeOnly(21, 0),
-            end,
-            ProductIsLateNight(product),
-            true);
-    }
-
-    private static TradingSession[] CreateDaySessions() =>
+    private static readonly TradingSession[] CommodityDaySessions =
     [
         new("Morning-1", new TimeOnly(9, 0), new TimeOnly(10, 15), false, true),
         new("Morning-2", new TimeOnly(10, 30), new TimeOnly(11, 30), false, true),
         new("Afternoon", new TimeOnly(13, 30), new TimeOnly(15, 0), false, true)
     ];
 
-    private static bool HasNightSession(string exchange, string product)
+    private static readonly HashSet<string> DceNoNightProducts =
+        new(StringComparer.Ordinal) { "BB", "FB", "JD", "LH", "RR" };
+
+    private static readonly HashSet<string> CzceNoNightProducts =
+        new(StringComparer.Ordinal) { "AP", "CJ", "JR", "LR", "PM", "RI", "RS", "WH" };
+
+    private static readonly HashSet<string> GfexNightProducts =
+        new(StringComparer.Ordinal) { "LC", "PS", "SI" };
+
+    private static readonly HashSet<string> IneNightProducts =
+        new(StringComparer.Ordinal) { "BC", "LU", "NR", "SC" };
+
+    private static TradingSession? GetNightSession(string exchange, string product)
     {
-        if (exchange == "CFFEX")
+        var end = GetNightEnd(exchange, product);
+        if (end is null)
         {
-            return false;
+            return null;
         }
 
-        return exchange switch
-        {
-            "SHFE" => true,
-            "INE" => true,
-            "DCE" => !product.StartsWith('S') || product is "SA" or "SM",
-            "CZCE" => product is not ("JR" or "LR" or "PM" or "RI" or "RS" or "WH"),
-            "GFEX" => product is "SI" or "LC",
-            _ => false
-        };
+        return new TradingSession(
+            "Night",
+            new TimeOnly(21, 0),
+            end.Value,
+            end.Value < new TimeOnly(21, 0),
+            true);
     }
 
-    private static bool ProductIsLateNight(string product) =>
-        product is "AU" or "AG" or "SC" or "LU" or "BC";
+    private static TradingSession[] CreateDaySessions(
+        string exchange,
+        string product) =>
+        exchange == "CFFEX"
+            ? CreateCffexDaySessions(product)
+            : CommodityDaySessions;
+
+    private static TradingSession[] CreateCffexDaySessions(string product)
+    {
+        var afternoonEnd = product is "T" or "TF" or "TL" or "TS"
+            ? new TimeOnly(15, 15)
+            : new TimeOnly(15, 0);
+        return
+        [
+            new("Morning", new TimeOnly(9, 30), new TimeOnly(11, 30), false, true),
+            new("Afternoon", new TimeOnly(13, 0), afternoonEnd, false, true)
+        ];
+    }
+
+    private static TimeOnly? GetNightEnd(string exchange, string product) =>
+        exchange switch
+        {
+            "SHFE" => product switch
+            {
+                "AU" or "AG" => new TimeOnly(2, 30),
+                "AD" or "AL" or "AO" or "CU" or "NI" or "PB" or "SN" or "SS" or "ZN"
+                    => new TimeOnly(1, 0),
+                _ => new TimeOnly(23, 0)
+            },
+            "INE" => !IneNightProducts.Contains(product)
+                ? null
+                : product switch
+                {
+                    "SC" or "LU" => new TimeOnly(2, 30),
+                    "BC" => new TimeOnly(1, 0),
+                    _ => new TimeOnly(23, 0)
+                },
+            "DCE" => DceNoNightProducts.Contains(product)
+                ? null
+                : new TimeOnly(23, 0),
+            "CZCE" => CzceNoNightProducts.Contains(product)
+                ? null
+                : new TimeOnly(23, 0),
+            "GFEX" => GfexNightProducts.Contains(product)
+                ? new TimeOnly(23, 0)
+                : null,
+            _ => null
+        };
 }

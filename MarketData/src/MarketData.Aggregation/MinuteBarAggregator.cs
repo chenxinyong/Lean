@@ -22,7 +22,7 @@ public sealed class MinuteBarAggregator : IBarAggregator
             out var definition))
         {
             throw new InvalidOperationException(
-                $"Instrument {marketEvent.Header.Instrument.Value} is not in the catalog.");
+                $"合约 {marketEvent.Header.Instrument.Value} 不在合约目录中。");
         }
 
         if (!_instruments.TryGetValue(definition.Id, out var instrument))
@@ -83,8 +83,8 @@ public sealed class MinuteBarAggregator : IBarAggregator
                 out var definition))
             {
                 throw new InvalidOperationException(
-                    $"Instrument {marketEvent.Header.Instrument.Value} " +
-                    "is not in the catalog.");
+                    $"合约 {marketEvent.Header.Instrument.Value} " +
+                    "不在合约目录中。");
             }
 
             instrument = new InstrumentState(definition);
@@ -113,6 +113,9 @@ public sealed class MinuteBarAggregator : IBarAggregator
 
     private sealed class InstrumentState
     {
+        private static readonly TimeSpan CompletedRetention =
+            TimeSpan.FromDays(2);
+
         private readonly InstrumentDefinition _definition;
         private readonly SessionCalendar _calendar;
         private readonly Dictionary<DateTimeOffset, WorkingBar> _completed = [];
@@ -174,7 +177,7 @@ public sealed class MinuteBarAggregator : IBarAggregator
             out BarTransition transition)
         {
             var trade = marketEvent.Trade ??
-                throw new InvalidOperationException("Trade envelope has no trade payload.");
+                throw new InvalidOperationException("Trade 事件缺少 Trade 数据。");
             var header = marketEvent.Header;
             if (!_calendar.TryResolve(header.ExchangeTime, out var session))
             {
@@ -210,7 +213,7 @@ public sealed class MinuteBarAggregator : IBarAggregator
             if (_lastTradeTime.HasValue && header.ExchangeTime < _lastTradeTime.Value)
             {
                 throw new InvalidOperationException(
-                    $"Trade event for instrument {_definition.Id.Value} is out of order.");
+                    $"合约 {_definition.Id.Value} 的成交事件乱序。");
             }
 
             var volumeDelta = CalculateCumulativeDelta(
@@ -225,7 +228,7 @@ public sealed class MinuteBarAggregator : IBarAggregator
             {
                 active.Complete();
                 completed = active.ToMarketBar();
-                _completed[active.Start] = active;
+                RememberCompleted(active);
             }
 
             if (_active is null || _active.Start != start)
@@ -259,7 +262,7 @@ public sealed class MinuteBarAggregator : IBarAggregator
         {
             var state = marketEvent.State ??
                 throw new InvalidOperationException(
-                    "Instrument-state envelope has no state payload.");
+                    "InstrumentState 事件缺少 State 数据。");
             _openInterest = state.OpenInterest ?? _openInterest;
             _settlementPrice = state.PreviousSettlement ?? _settlementPrice;
             if (_active is { } active &&
@@ -292,8 +295,20 @@ public sealed class MinuteBarAggregator : IBarAggregator
 
             _active.Complete();
             var result = _active.ToMarketBar();
-            _completed[_active.Start] = _active;
+            RememberCompleted(_active);
             return result;
+        }
+
+        private void RememberCompleted(WorkingBar bar)
+        {
+            _completed[bar.Start] = bar;
+            var threshold = bar.Start - CompletedRetention;
+            foreach (var key in _completed.Keys
+                .Where(key => key < threshold)
+                .ToArray())
+            {
+                _completed.Remove(key);
+            }
         }
 
         private static long CalculateCumulativeDelta(

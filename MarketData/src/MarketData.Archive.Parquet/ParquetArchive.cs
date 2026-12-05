@@ -42,7 +42,7 @@ public sealed class ParquetArchive
         ArgumentNullException.ThrowIfNull(records);
         if (records.Count == 0)
         {
-            throw new ArgumentException("At least one raw record is required.", nameof(records));
+            throw new ArgumentException("至少需要一条 Raw 记录。", nameof(records));
         }
 
         var instruments = records
@@ -52,7 +52,7 @@ public sealed class ParquetArchive
         if (instruments.Length != 1)
         {
             throw new ArgumentException(
-                "A raw partition must contain exactly one instrument.",
+                "一个 Raw 分区只能包含一个合约。",
                 nameof(records));
         }
 
@@ -148,7 +148,7 @@ public sealed class ParquetArchive
                 stream,
                 JsonOptions,
                 cancellationToken)
-            ?? throw new InvalidDataException("The archive catalog is empty.");
+            ?? throw new InvalidDataException("归档目录为空。");
     }
 
     public async ValueTask<bool> VerifyAsync(CancellationToken cancellationToken)
@@ -156,23 +156,31 @@ public sealed class ParquetArchive
         var catalog = await ReadCatalogAsync(cancellationToken);
         foreach (var entry in catalog.Entries)
         {
-            var path = Resolve(entry.RelativePath);
-            if (!File.Exists(path) ||
-                new FileInfo(path).Length != entry.ByteCount)
-            {
-                return false;
-            }
-
-            if (!string.Equals(
-                await HashAsync(path, cancellationToken),
-                entry.Sha256,
-                StringComparison.OrdinalIgnoreCase))
+            if (!await VerifyEntryAsync(entry, cancellationToken))
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    public async ValueTask<bool> VerifyEntryAsync(
+        ParquetArchiveEntry entry,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var path = Resolve(entry.RelativePath);
+        if (!File.Exists(path) ||
+            new FileInfo(path).Length != entry.ByteCount)
+        {
+            return false;
+        }
+
+        return string.Equals(
+            await HashAsync(path, cancellationToken),
+            entry.Sha256,
+            StringComparison.OrdinalIgnoreCase);
     }
 
     private async ValueTask<ParquetArchiveEntry> WritePartitionAsync<T>(
@@ -272,7 +280,7 @@ public sealed class ParquetArchive
         if (!path.StartsWith(rootWithSeparator, StringComparison.OrdinalIgnoreCase))
         {
             throw new ArgumentException(
-                "Archive path escapes the configured root.",
+                "归档路径越出配置的根目录。",
                 nameof(relativePath));
         }
 
@@ -375,7 +383,7 @@ public sealed class ParquetArchive
             MarketEventKind.Trade => new MarketDataEnvelope(
                 header,
                 new TradeEvent(
-                    row.Price ?? throw new InvalidDataException("Missing trade price."),
+                    row.Price ?? throw new InvalidDataException("缺少成交价格。"),
                     row.Quantity ?? 0,
                     row.CumulativeVolume,
                     row.CumulativeTurnover,
@@ -392,13 +400,13 @@ public sealed class ParquetArchive
                 new DepthEvent(
                     Enum.Parse<DepthSide>(
                         row.DepthSide ?? throw new InvalidDataException(
-                            "Missing depth side.")),
-                    row.DepthLevel ?? throw new InvalidDataException("Missing depth level."),
-                    row.DepthPrice ?? throw new InvalidDataException("Missing depth price."),
-                    row.DepthSize ?? throw new InvalidDataException("Missing depth size."),
+                            "缺少盘口方向。")),
+                    row.DepthLevel ?? throw new InvalidDataException("缺少盘口档位。"),
+                    row.DepthPrice ?? throw new InvalidDataException("缺少盘口价格。"),
+                    row.DepthSize ?? throw new InvalidDataException("缺少盘口数量。"),
                     Enum.Parse<DepthOperation>(
                         row.DepthOperation ?? throw new InvalidDataException(
-                            "Missing depth operation.")))),
+                            "缺少盘口操作类型。")))),
             MarketEventKind.InstrumentState => new MarketDataEnvelope(
                 header,
                 new InstrumentStateEvent(
@@ -409,7 +417,7 @@ public sealed class ParquetArchive
                     row.TradingStatus is null
                         ? null
                         : Enum.Parse<TradingStatus>(row.TradingStatus))),
-            _ => throw new InvalidDataException($"Unsupported event kind {header.Kind}.")
+            _ => throw new InvalidDataException($"不支持的事件类型：{header.Kind}。")
         };
         return new RawMarketDataRecord(
             marketEvent,

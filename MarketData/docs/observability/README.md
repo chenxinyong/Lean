@@ -1,0 +1,55 @@
+# MarketData 可观测性部署资料
+
+| 文件 | 用途 |
+| --- | --- |
+| `prometheus.yml` | Prometheus 抓取 Worker `/metrics` |
+| `alerts.yml` | 健康、无行情、丢包、重连、队列、归档告警 |
+| `grafana-dashboard.json` | MarketData Worker 看板 |
+| `otel-collector.yml` | OTLP Collector 示例（Prometheus/Tempo/Loki） |
+| `runbook.md` | 告警处置与 SimNow 模拟验证步骤 |
+| `benchmarks.md` | Tick 管道、分钟聚合、日志关闭路径性能门禁 |
+| `validation/` | SimNow 自动化验证生成的报告 |
+| `../../tools/validate/simnow-validate.ps1` | SimNow Worker 端到端自动验证脚本 |
+
+## 快速开始
+
+1. 启动 Worker（默认 `127.0.0.1:5080`）。
+2. 修改 `prometheus.yml` 的 targets，启动 Prometheus：
+
+```bash
+prometheus --config.file=prometheus.yml
+```
+
+3. 导入 `grafana-dashboard.json`，选择 Prometheus 数据源。
+4. 如需 OTLP，配置 Worker：
+
+```json
+"Observability": {
+  "Enabled": true,
+  "Environment": "Production",
+  "OtlpEndpoint": "http://127.0.0.1:4317"
+}
+```
+
+并启动 Collector：
+
+```bash
+otelcol-contrib --config=otel-collector.yml
+```
+
+Collector 的 `otlp/tempo` 和 `otlphttp/loki` 端点是示例，请替换为实际地址。
+
+## SimNow 环境
+
+- 盘中：第一套仿真 `30001`（交易）/ `30011`（行情）。
+- 非盘中：7×24 开发环境 `40001`（交易）/ `40011`（行情），服务窗口为
+  交易日 16:00-次日 09:00、非交易日 16:00-次日 12:00。
+- `30001/30011` 在非交易时段会返回 4097 或握手超时，不是客户端故障。
+
+详细步骤和 2026-12-05 实测记录见 `runbook.md`。
+
+## 指标命名
+
+OTel instrument 名不带 `_total`；Prometheus exporter 会给 Counter 追加
+`_total`。看板和告警使用 Prometheus 名称，例如
+`marketdata_ticks_received_total`、`marketdata_raw_dropped_total`。

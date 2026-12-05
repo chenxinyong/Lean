@@ -24,6 +24,27 @@ public sealed class MarketEventHubTests
         Assert.That(reader.Current, Is.EqualTo(matching));
     }
 
+    [Test]
+    public void ReportsDropsWhenSubscriberQueueIsFull()
+    {
+        using var hub = new MarketEventHub(capacity: 1);
+        using var subscription = hub.Subscribe();
+
+        Assert.That(
+            hub.Publish(Quote(new InstrumentId(42), 1)),
+            Is.True);
+        Assert.That(
+            hub.Publish(Quote(new InstrumentId(42), 2)),
+            Is.False);
+
+        var metrics = hub.GetMetrics();
+        Assert.Multiple(() =>
+        {
+            Assert.That(metrics.Published, Is.EqualTo(2));
+            Assert.That(metrics.Dropped, Is.EqualTo(1));
+        });
+    }
+
     private static MarketDataEnvelope Quote(InstrumentId instrument, long sequence) =>
         new(
             Header(instrument, sequence, MarketEventKind.Quote),

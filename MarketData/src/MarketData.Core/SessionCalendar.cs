@@ -16,8 +16,45 @@ public sealed class SessionCalendar
         _sessions = sessions.ToArray();
         if (_sessions.Count == 0)
         {
-            throw new ArgumentException("At least one trading session is required.", nameof(sessions));
+            throw new ArgumentException("至少需要一个交易时段。", nameof(sessions));
         }
+    }
+
+    public bool TryGetTradingDayRange(
+        DateOnly tradingDay,
+        out DateTimeOffset start,
+        out DateTimeOffset end)
+    {
+        start = default;
+        end = default;
+        var found = false;
+        for (var offset = -4; offset <= 0; offset++)
+        {
+            var date = tradingDay.AddDays(offset);
+            foreach (var session in _sessions)
+            {
+                var candidate = CreateOffset(date, session.StartTime);
+                if (!TryResolve(candidate, out var match) ||
+                    match.TradingDay != tradingDay)
+                {
+                    continue;
+                }
+
+                if (!found || candidate < start)
+                {
+                    start = candidate;
+                }
+
+                if (!found || match.SessionEnd > end)
+                {
+                    end = match.SessionEnd;
+                }
+
+                found = true;
+            }
+        }
+
+        return found;
     }
 
     public bool TryResolve(DateTimeOffset marketTime, out TradingSessionMatch match)

@@ -65,6 +65,59 @@ public sealed class SessionCalendarTests
             Is.False);
     }
 
+    [TestCase("SHFE", "CU", 2026, 12, 4, 0, 30, "Night")]
+    [TestCase("INE", "BC", 2026, 12, 4, 0, 30, "Night")]
+    [TestCase("CFFEX", "IF", 2026, 12, 3, 10, 15, "Morning")]
+    [TestCase("CFFEX", "IF", 2026, 12, 3, 13, 10, "Afternoon")]
+    [TestCase("CFFEX", "T", 2026, 12, 3, 15, 10, "Afternoon")]
+    public void ResolvesProductSpecificSessions(
+        string exchange,
+        string product,
+        int year,
+        int month,
+        int day,
+        int hour,
+        int minute,
+        string expectedSession)
+    {
+        var calendar = ChinaFuturesSessions.Create(exchange, product);
+
+        Assert.That(
+            calendar.TryResolve(
+                MarketTime(year, month, day, hour, minute),
+                out var match),
+            Is.True);
+        Assert.That(match.Session.Id, Is.EqualTo(expectedSession));
+    }
+
+    [Test]
+    public void ExcludesIneContainerFreightNightSession()
+    {
+        var calendar = ChinaFuturesSessions.Create("INE", "EC");
+
+        Assert.That(
+            calendar.TryResolve(MarketTime(2026, 12, 3, 21, 30), out _),
+            Is.False);
+    }
+
+    [Test]
+    public void TradingDayRangeIncludesFridayNightForMonday()
+    {
+        var calendar = ChinaFuturesSessions.Create("SHFE", "RB");
+
+        Assert.That(
+            calendar.TryGetTradingDayRange(
+                new DateOnly(2026, 12, 7),
+                out var start,
+                out var end),
+            Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(start, Is.EqualTo(MarketTime(2026, 12, 4, 21, 0)));
+            Assert.That(end, Is.EqualTo(MarketTime(2026, 12, 7, 15, 0)));
+        });
+    }
+
     private static DateTimeOffset MarketTime(
         int year,
         int month,

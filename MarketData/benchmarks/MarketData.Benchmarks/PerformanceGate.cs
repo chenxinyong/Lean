@@ -36,7 +36,18 @@ public static class PerformanceGates
             "raw-writer",
             "Batch flush P99 milliseconds",
             1_000,
-            result => result.P99Microseconds / 1_000)
+            result => result.P99Microseconds / 1_000),
+        new(
+            "logging-disabled",
+            "Allocated bytes per operation",
+            1,
+            result => (double)result.AllocatedBytes / result.Operations),
+        new(
+            "logging-disabled",
+            "Throughput per second",
+            1_000_000,
+            result => result.ThroughputPerSecond,
+            RequireAtLeast: true)
     ];
 
     public static IReadOnlyList<string> Evaluate(

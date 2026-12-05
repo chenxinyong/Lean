@@ -40,26 +40,41 @@ internal static class Program
 
             await using var store = new DuckDbRawMarketDataStore(
                 Require(values, "database"));
+            var start = MarketTime.FloorToMinute(DateTimeOffset.Parse(
+                Require(values, "start"),
+                CultureInfo.InvariantCulture));
+            var end = MarketTime.FloorToMinute(DateTimeOffset.Parse(
+                Require(values, "end"),
+                CultureInfo.InvariantCulture));
             var rebuilder = new MinuteBarRebuilder(catalog, store, store);
             var result = await rebuilder.RebuildAsync(
                 definition.Id,
-                DateTimeOffset.Parse(
-                    Require(values, "start"),
-                    CultureInfo.InvariantCulture),
-                DateTimeOffset.Parse(
-                    Require(values, "end"),
-                    CultureInfo.InvariantCulture),
+                start,
+                end,
                 CancellationToken.None);
-            var derived = await new DerivedBarRebuilder(store, store)
-                .RebuildAsync(
+            var derivedRebuilder = new DerivedBarRebuilder(
+                store,
+                store,
+                catalog);
+            var tradingDays = new HashSet<DateOnly>();
+            await foreach (var bar in store.ReadMinuteBarsAsync(
+                definition.Id,
+                start,
+                end,
+                CancellationToken.None))
+            {
+                tradingDays.Add(bar.TradingDay);
+            }
+
+            var derived = new List<MarketBar>();
+            foreach (var tradingDay in tradingDays.OrderBy(day => day))
+            {
+                derived.AddRange(await derivedRebuilder.RebuildTradingDayAsync(
                     definition.Id,
-                    DateTimeOffset.Parse(
-                        Require(values, "start"),
-                        CultureInfo.InvariantCulture),
-                    DateTimeOffset.Parse(
-                        Require(values, "end"),
-                        CultureInfo.InvariantCulture),
-                    CancellationToken.None);
+                    tradingDay,
+                    CancellationToken.None));
+            }
+
             Console.WriteLine(
                 $"Rebuild OK: raw={result.RawEventsRead}, duplicates=" +
                 $"{result.DuplicateEventsSkipped}, bars={result.BarsReplaced}, " +

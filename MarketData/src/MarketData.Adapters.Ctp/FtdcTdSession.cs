@@ -36,7 +36,7 @@ public sealed class FtdcTdSession : IDisposable
             this);
         if (Interlocked.Exchange(ref _connectStarted, 1) != 0)
         {
-            throw new InvalidOperationException("The TD session has already been started.");
+            throw new InvalidOperationException("TD 会话已经启动。");
         }
 
         _adapter.RegisterFront(_settings.TradingFrontAddress);
@@ -51,14 +51,14 @@ public sealed class FtdcTdSession : IDisposable
     {
         if (!_login.Task.IsCompletedSuccessfully)
         {
-            throw new InvalidOperationException("The TD session must be logged in before querying.");
+            throw new InvalidOperationException("TD 会话尚未登录，无法查询。");
         }
 
         var query = new TaskCompletionSource<IReadOnlyList<CtpInstrument>>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         if (Interlocked.CompareExchange(ref _instrumentQuery, query, null) is not null)
         {
-            throw new InvalidOperationException("An instrument query is already in progress.");
+            throw new InvalidOperationException("已有合约查询正在进行。");
         }
 
         _instruments = [];
@@ -75,7 +75,7 @@ public sealed class FtdcTdSession : IDisposable
         {
             Interlocked.Exchange(ref _instrumentQuery, null);
             Interlocked.Exchange(ref _instrumentQueryRequestId, 0);
-            throw new InvalidOperationException($"ReqQryInstrument returned {result}.");
+            throw new InvalidOperationException($"合约查询请求返回错误码 {result}。");
         }
 
         try
@@ -116,24 +116,32 @@ public sealed class FtdcTdSession : IDisposable
 
     private void HandleFrontEvent(OnFrontEventArgs arguments)
     {
-        if (arguments.EventType != EnumOnFrontType.OnFrontConnected)
+        if (arguments.EventType == EnumOnFrontType.OnFrontConnected)
         {
+            var result = !string.IsNullOrWhiteSpace(_settings.AppId)
+                ? _adapter.ReqAuthenticate(new ThostFtdcReqAuthenticateField
+                {
+                    BrokerID = _settings.BrokerId,
+                    UserID = _settings.UserId,
+                    AppID = _settings.AppId,
+                    AuthCode = _settings.AuthCode
+                }, NextRequestId())
+                : RequestLogin();
+            if (result != 0)
+            {
+                _login.TrySetException(new InvalidOperationException(
+                    $"TD 认证/登录请求返回错误码 {result}。"));
+            }
+
             return;
         }
 
-        var result = !string.IsNullOrWhiteSpace(_settings.AppId)
-            ? _adapter.ReqAuthenticate(new ThostFtdcReqAuthenticateField
-            {
-                BrokerID = _settings.BrokerId,
-                UserID = _settings.UserId,
-                AppID = _settings.AppId,
-                AuthCode = _settings.AuthCode
-            }, NextRequestId())
-            : RequestLogin();
-        if (result != 0)
+        if (arguments.EventType == EnumOnFrontType.OnFrontDisconnected)
         {
-            _login.TrySetException(new InvalidOperationException(
-                $"TD authentication/login request returned {result}."));
+            FailPendingOperations(new IOException(
+                $"CTP 交易前置已断开：原因={arguments.Reason}。" +
+                $"前置={_settings.TradingFrontAddress}（" +
+                $"{CtpFrontEnvironment.Describe(_settings.TradingFrontAddress)}）。"));
         }
     }
 
@@ -156,20 +164,20 @@ public sealed class FtdcTdSession : IDisposable
             case EnumOnRspType.OnRspAuthenticate:
                 if (!CompleteFailureIfNeeded(
                     arguments.RspInfo,
-                    "TD authentication",
+                    "TD 认证",
                     _login))
                 {
                     var result = RequestLogin();
                     if (result != 0)
                     {
                         _login.TrySetException(new InvalidOperationException(
-                            $"TD ReqUserLogin returned {result}."));
+                            $"TD 登录请求返回错误码 {result}。"));
                     }
                 }
                 break;
 
             case EnumOnRspType.OnRspUserLogin:
-                if (!CompleteFailureIfNeeded(arguments.RspInfo, "TD login", _login))
+                if (!CompleteFailureIfNeeded(arguments.RspInfo, "TD 登录", _login))
                 {
                     _loginResponse = arguments.Param == IntPtr.Zero
                         ? null
@@ -184,7 +192,7 @@ public sealed class FtdcTdSession : IDisposable
                     if (result != 0)
                     {
                         _login.TrySetException(new InvalidOperationException(
-                            $"TD ReqSettlementInfoConfirm returned {result}."));
+                            $"TD 结算确认请求返回错误码 {result}。"));
                     }
                 }
                 break;
@@ -192,7 +200,7 @@ public sealed class FtdcTdSession : IDisposable
             case EnumOnRspType.OnRspSettlementInfoConfirm:
                 if (!CompleteFailureIfNeeded(
                     arguments.RspInfo,
-                    "TD settlement confirmation",
+                    "TD 结算确认",
                     _login))
                 {
                     _login.TrySetResult(new CtpLoginResult(
@@ -230,7 +238,7 @@ public sealed class FtdcTdSession : IDisposable
         if (!arguments.RspInfo.IsSuccess())
         {
             query.TrySetException(new InvalidOperationException(
-                $"Instrument query failed: {arguments.RspInfo.GetMessage()}"));
+                $"合约查询失败：{arguments.RspInfo.GetMessage()}"));
             Interlocked.Exchange(ref _instrumentQuery, null);
             Interlocked.Exchange(ref _instrumentQueryRequestId, 0);
             return;
@@ -272,7 +280,7 @@ public sealed class FtdcTdSession : IDisposable
         }
 
         completion.TrySetException(new InvalidOperationException(
-            $"{operation} failed: {response.GetMessage()}"));
+            $"{operation}失败：{response.GetMessage()}"));
         return true;
     }
 

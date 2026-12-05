@@ -1,13 +1,25 @@
+using MarketData.Abstractions;
+using MarketData.Api;
+using MarketData.Archive.Parquet;
+using MarketData.Core;
+using MarketData.Observability;
+using MarketData.Persistence.DuckDB;
 using MarketData.Worker;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
-var builder = Host.CreateApplicationBuilder(
-    new HostApplicationBuilderSettings
+var builder = WebApplication.CreateBuilder(
+    new WebApplicationOptions
     {
         Args = args,
         ContentRootPath = AppContext.BaseDirectory
     });
+builder.Host.UseMarketDataSerilog(
+    builder.Configuration,
+    AppContext.BaseDirectory);
 builder.Services.AddWindowsService(options =>
 {
     options.ServiceName = "MarketDataWorker";
@@ -38,6 +50,64 @@ builder.Services
         TimeOnly.TryParse(options.ArchiveSchedule, out _),
         "MarketData:ArchiveSchedule must be a valid time.");
 builder.Services.AddSingleton<WorkerHealth>();
+builder.Services.AddSingleton(provider =>
+{
+    var options = provider
+        .GetRequiredService<IOptions<WorkerOptions>>()
+        .Value;
+    return new DuckDbRawMarketDataStore(
+        WorkerOptionsLoader.ResolvePath(
+            AppContext.BaseDirectory,
+            options.DatabasePath));
+});
+builder.Services.AddSingleton<IMinuteBarStore>(provider =>
+    provider.GetRequiredService<DuckDbRawMarketDataStore>());
+builder.Services.AddSingleton<IDerivedBarStore>(provider =>
+    provider.GetRequiredService<DuckDbRawMarketDataStore>());
+builder.Services.AddSingleton(provider =>
+{
+    var options = provider
+        .GetRequiredService<IOptions<WorkerOptions>>()
+        .Value;
+    return new MarketEventHub(options.RawQueueCapacity);
+});
+builder.Services.AddSingleton(provider =>
+{
+    var options = provider
+        .GetRequiredService<IOptions<WorkerOptions>>()
+        .Value;
+    return new ParquetArchive(
+        WorkerOptionsLoader.ResolvePath(
+            AppContext.BaseDirectory,
+            options.ArchivePath));
+});
+builder.Services.AddMarketDataApi();
+builder.Services.AddMarketDataObservability(
+    builder.Configuration,
+    "MarketData.Worker");
 builder.Services.AddHostedService<MarketDataWorker>();
 
-await builder.Build().RunAsync();
+var app = builder.Build();
+app.MapMarketDataApi();
+app.MapMarketDataObservability();
+app.MapGet(
+    "/health",
+    (WorkerHealth health) =>
+    {
+        var payload = new
+        {
+            status = health.IsHealthy ? "健康" : "异常",
+            updatedAt = DateTimeOffset.Now
+        };
+        return health.IsHealthy
+            ? Results.Ok(payload)
+            : Results.Json(
+                payload,
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+    });
+var workerHealth = app.Services.GetRequiredService<WorkerHealth>();
+await app.RunAsync();
+if (workerHealth.HasFailure)
+{
+    Environment.ExitCode = 1;
+}

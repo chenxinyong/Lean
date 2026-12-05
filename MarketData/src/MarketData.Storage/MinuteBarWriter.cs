@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using MarketData.Abstractions;
 using MarketData.Aggregation;
+using MarketData.Core;
 
 namespace MarketData.Storage;
 
@@ -18,6 +19,7 @@ public sealed class MinuteBarWriter : IAsyncDisposable
     private long _enqueued;
     private long _written;
     private long _dropped;
+    private long _lastBarTicks = DateTimeOffset.MinValue.Ticks;
     private int _pending;
     private int _disposed;
     private Exception? _failure;
@@ -27,7 +29,8 @@ public sealed class MinuteBarWriter : IAsyncDisposable
         IDerivedBarStore? derivedStore = null,
         int queueCapacity = 10_000,
         int batchSize = 500,
-        TimeSpan? flushInterval = null)
+        TimeSpan? flushInterval = null,
+        InstrumentCatalog? catalog = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         if (queueCapacity <= 0 || batchSize <= 0)
@@ -42,7 +45,7 @@ public sealed class MinuteBarWriter : IAsyncDisposable
         _flushInterval = flushInterval ?? TimeSpan.FromSeconds(1);
         _derivedRebuilder = derivedStore is null
             ? null
-            : new DerivedBarRebuilder(store, derivedStore);
+            : new DerivedBarRebuilder(store, derivedStore, catalog);
         _queue = Channel.CreateBounded<MarketBar>(
             new BoundedChannelOptions(queueCapacity)
             {
@@ -70,6 +73,17 @@ public sealed class MinuteBarWriter : IAsyncDisposable
         Interlocked.Decrement(ref _pending);
         Interlocked.Increment(ref _dropped);
         return false;
+    }
+
+    public DateTimeOffset? LastWrittenBarStart
+    {
+        get
+        {
+            var ticks = Interlocked.Read(ref _lastBarTicks);
+            return ticks == DateTimeOffset.MinValue.Ticks
+                ? null
+                : new DateTimeOffset(ticks, TimeSpan.Zero);
+        }
     }
 
     public RawMarketDataWriterMetrics GetMetrics() =>
@@ -170,6 +184,20 @@ public sealed class MinuteBarWriter : IAsyncDisposable
         {
             foreach (var instrumentGroup in latest.GroupBy(bar => bar.Instrument))
             {
+                if (_derivedRebuilder.CanRebuildTradingDay)
+                {
+                    foreach (var dayGroup in instrumentGroup.GroupBy(
+                        bar => bar.TradingDay))
+                    {
+                        await _derivedRebuilder.RebuildTradingDayAsync(
+                            instrumentGroup.Key,
+                            dayGroup.Key,
+                            CancellationToken.None);
+                    }
+
+                    continue;
+                }
+
                 var start = instrumentGroup.Min(bar => bar.Start).AddDays(-1);
                 var end = instrumentGroup.Max(bar => bar.End).AddDays(1);
                 await _derivedRebuilder.RebuildAsync(
@@ -181,6 +209,9 @@ public sealed class MinuteBarWriter : IAsyncDisposable
         }
 
         Interlocked.Add(ref _written, latest.Length);
+        Interlocked.Exchange(
+            ref _lastBarTicks,
+            latest.Max(bar => bar.Start).UtcTicks);
         batch.Clear();
     }
 }

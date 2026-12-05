@@ -37,7 +37,7 @@ public sealed class ReconnectController : IAsyncDisposable
     {
         if (_run is not null)
         {
-            throw new InvalidOperationException("Reconnect controller is already started.");
+            throw new InvalidOperationException("重连控制器已经启动。");
         }
 
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -75,13 +75,14 @@ public sealed class ReconnectController : IAsyncDisposable
     private async Task RunAsync(CancellationToken cancellationToken)
     {
         var attempt = 0;
+        var hasConnected = false;
         while (!cancellationToken.IsCancellationRequested)
         {
             attempt++;
             _stateChanged?.Invoke(new(
-                attempt == 1
-                    ? SessionConnectionState.Connecting
-                    : SessionConnectionState.Reconnecting,
+                hasConnected || attempt > 1
+                    ? SessionConnectionState.Reconnecting
+                    : SessionConnectionState.Connecting,
                 DateTimeOffset.UtcNow,
                 Attempt: attempt));
             try
@@ -93,18 +94,19 @@ public sealed class ReconnectController : IAsyncDisposable
                     await _session.SubscribeAsync(instrument, cancellationToken);
                 }
 
+                attempt = 0;
+                hasConnected = true;
                 _stateChanged?.Invoke(new(
                     SessionConnectionState.Connected,
                     DateTimeOffset.UtcNow,
-                    Attempt: attempt));
+                    Attempt: 1));
                 await foreach (var marketEvent in _session.ReadAsync(cancellationToken))
                 {
                     _marketEvent?.Invoke(marketEvent);
-                    attempt = 0;
                 }
 
                 throw new InvalidOperationException(
-                    "Market-data session ended unexpectedly.");
+                    "行情会话意外结束。");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -112,11 +114,12 @@ public sealed class ReconnectController : IAsyncDisposable
             }
             catch (Exception exception)
             {
+                var failedAttempt = Math.Max(1, attempt);
                 _stateChanged?.Invoke(new(
                     SessionConnectionState.Disconnected,
                     DateTimeOffset.UtcNow,
                     exception.Message,
-                    attempt));
+                    failedAttempt));
             }
             finally
             {
@@ -129,7 +132,9 @@ public sealed class ReconnectController : IAsyncDisposable
 
             try
             {
-                await Task.Delay(_backoff.GetDelay(attempt), cancellationToken);
+                await Task.Delay(
+                    _backoff.GetDelay(Math.Max(1, attempt)),
+                    cancellationToken);
             }
             catch (OperationCanceledException) when (
                 cancellationToken.IsCancellationRequested)

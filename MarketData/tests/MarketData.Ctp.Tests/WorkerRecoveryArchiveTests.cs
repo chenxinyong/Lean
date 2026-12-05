@@ -75,6 +75,52 @@ public sealed class WorkerRecoveryArchiveTests
     }
 
     [Test]
+    public async Task RecoversWhenStartFallsInsideAMinute()
+    {
+        var databasePath = Path.Combine(_directory, "market-partial-minute.duckdb");
+        var (catalog, plan) = CreatePlan();
+        var start = new DateTimeOffset(
+            2026,
+            12,
+            3,
+            9,
+            0,
+            30,
+            TimeSpan.FromHours(8));
+        var events = new[]
+        {
+            Trade(plan[0].Definition.Id, 1, start.AddSeconds(15), 100m, 1_000, 100_000m),
+            Trade(plan[0].Definition.Id, 2, start.AddSeconds(45), 101m, 1_005, 100_505m),
+            Trade(plan[0].Definition.Id, 3, start.AddMinutes(2), 102m, 1_010, 101_010m)
+        };
+        await using var store = new DuckDbRawMarketDataStore(databasePath);
+        await store.WriteRawBatchAsync(events, CancellationToken.None);
+
+        var rebuilt = await new WorkerRecoveryService(
+            catalog,
+            store,
+            store,
+            store).RecoverAsync(
+                plan,
+                start,
+                start.AddMinutes(3),
+                CancellationToken.None);
+        var bars = new List<MarketBar>();
+        await foreach (var bar in store.ReadMinuteBarsAsync(
+            plan[0].Definition.Id,
+            start.AddMinutes(-1),
+            start.AddMinutes(4),
+            CancellationToken.None))
+        {
+            bars.Add(bar);
+        }
+
+        Assert.That(rebuilt, Is.EqualTo(3));
+        Assert.That(bars, Has.Count.EqualTo(3));
+        Assert.That(bars[0].Start.Minute, Is.EqualTo(0));
+    }
+
+    [Test]
     public async Task ArchivesCompletedTradingDayAndVerifiesCatalog()
     {
         var databasePath = Path.Combine(_directory, "market.duckdb");
@@ -119,6 +165,105 @@ public sealed class WorkerRecoveryArchiveTests
         Assert.That(
             await archive.VerifyAsync(CancellationToken.None),
             Is.True);
+    }
+
+    [Test]
+    public async Task ArchivesMondayIncludingFridayNightSession()
+    {
+        var databasePath = Path.Combine(_directory, "monday.duckdb");
+        var archivePath = Path.Combine(_directory, "monday-archive");
+        var (_, plan) = CreatePlan();
+        var tradingDay = new DateOnly(2026, 12, 7);
+        var fridayNight = new DateTimeOffset(
+            2026,
+            12,
+            4,
+            21,
+            0,
+            0,
+            TimeSpan.FromHours(8));
+        var mondayDay = new DateTimeOffset(
+            2026,
+            12,
+            7,
+            9,
+            0,
+            0,
+            TimeSpan.FromHours(8));
+        await using var store = new DuckDbRawMarketDataStore(databasePath);
+        await store.WriteRawBatchAsync(
+            new[]
+            {
+                Trade(
+                    plan[0].Definition.Id,
+                    1,
+                    fridayNight,
+                    100m,
+                    1_000,
+                    100_000m),
+                Trade(
+                    plan[0].Definition.Id,
+                    2,
+                    mondayDay,
+                    101m,
+                    1_005,
+                    100_505m)
+            },
+            CancellationToken.None);
+        await store.UpsertMinuteBarsAsync(
+            new[]
+            {
+                Bar(plan[0].Definition.Id, fridayNight, tradingDay),
+                Bar(plan[0].Definition.Id, mondayDay, tradingDay)
+            },
+            CancellationToken.None);
+        var archive = new ParquetArchive(archivePath);
+        var partitions = await new WorkerArchiveService(
+            store,
+            store,
+            store,
+            archive).ArchiveDayAsync(
+                plan,
+                tradingDay,
+                CancellationToken.None);
+
+        var catalog = await archive.ReadCatalogAsync(CancellationToken.None);
+        var entry = catalog.Entries.Single(item =>
+            item.DataSet == "raw" &&
+            item.TradingDay == tradingDay &&
+            item.InstrumentId == plan[0].Definition.Id.Value);
+        var raw = await archive.ReadRawAsync(
+            entry.RelativePath,
+            CancellationToken.None);
+
+        Assert.That(partitions, Is.GreaterThanOrEqualTo(2));
+        Assert.That(
+            raw.Select(record => record.Event.Header.ExchangeTime),
+            Is.EquivalentTo(new[] { fridayNight, mondayDay }));
+    }
+
+    [Test]
+    public async Task PersistsArchivedThroughCursor()
+    {
+        var databasePath = Path.Combine(_directory, "archive-state.duckdb");
+        var statePath = Path.Combine(_directory, "archive-state.txt");
+        await using var store = new DuckDbRawMarketDataStore(databasePath);
+        var service = new WorkerArchiveService(
+            store,
+            store,
+            store,
+            new ParquetArchive(Path.Combine(_directory, "state-archive")),
+            statePath);
+
+        Assert.That(
+            await service.ReadArchivedThroughAsync(CancellationToken.None),
+            Is.Null);
+        await service.WriteArchivedThroughAsync(
+            new DateOnly(2026, 12, 4),
+            CancellationToken.None);
+        Assert.That(
+            await service.ReadArchivedThroughAsync(CancellationToken.None),
+            Is.EqualTo(new DateOnly(2026, 12, 4)));
     }
 
     [Test]

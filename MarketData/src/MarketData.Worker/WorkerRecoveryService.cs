@@ -29,6 +29,13 @@ public sealed class WorkerRecoveryService
         DateTimeOffset end,
         CancellationToken cancellationToken)
     {
+        start = MarketTime.FloorToMinute(start);
+        end = MarketTime.FloorToMinute(end);
+        if (start >= end)
+        {
+            return 0;
+        }
+
         var rebuilt = 0;
         var minuteRebuilder = new MinuteBarRebuilder(
             _catalog,
@@ -36,7 +43,8 @@ public sealed class WorkerRecoveryService
             _minuteStore);
         var derivedRebuilder = new DerivedBarRebuilder(
             _minuteStore,
-            _derivedStore);
+            _derivedStore,
+            _catalog);
         foreach (var item in plan)
         {
             var hasRaw = false;
@@ -60,11 +68,24 @@ public sealed class WorkerRecoveryService
                 start,
                 end,
                 cancellationToken);
-            await derivedRebuilder.RebuildAsync(
+            var tradingDays = new HashSet<DateOnly>();
+            await foreach (var bar in _minuteStore.ReadMinuteBarsAsync(
                 item.Definition.Id,
                 start,
                 end,
-                cancellationToken);
+                cancellationToken))
+            {
+                tradingDays.Add(bar.TradingDay);
+            }
+
+            foreach (var tradingDay in tradingDays.OrderBy(day => day))
+            {
+                await derivedRebuilder.RebuildTradingDayAsync(
+                    item.Definition.Id,
+                    tradingDay,
+                    cancellationToken);
+            }
+
             rebuilt += minuteResult.BarsReplaced;
         }
 

@@ -23,10 +23,20 @@ public sealed class MarketDataArchiveService : IMarketDataArchiveService
             ignoreCase: true,
             out var parsedResolution))
         {
-            throw new ArgumentException("Unsupported resolution.", nameof(resolution));
+            throw new ArgumentException("不支持的 resolution。", nameof(resolution));
         }
 
-        var catalog = await _archive.ReadCatalogAsync(cancellationToken);
+        ParquetArchiveCatalog catalog;
+        try
+        {
+            catalog = await _archive.ReadCatalogAsync(cancellationToken);
+        }
+        catch (IOException)
+        {
+            throw new KeyNotFoundException(
+                "行情归档尚未创建。");
+        }
+
         var entry = catalog.Entries.SingleOrDefault(entry =>
             entry.DataSet == "bars" &&
             entry.InstrumentId == instrumentId &&
@@ -37,13 +47,13 @@ public sealed class MarketDataArchiveService : IMarketDataArchiveService
                 StringComparison.Ordinal));
         if (entry is null)
         {
-            throw new KeyNotFoundException("The requested archive partition was not found.");
+            throw new KeyNotFoundException("未找到请求的归档分区。");
         }
 
-        if (!await _archive.VerifyAsync(cancellationToken))
+        if (!await _archive.VerifyEntryAsync(entry, cancellationToken))
         {
             throw new InvalidOperationException(
-                "The archive failed checksum verification.");
+                "归档分区校验失败。");
         }
 
         var bars = await _archive.ReadBarsAsync(

@@ -28,12 +28,21 @@ public sealed class MinuteBarRebuilder
         if (!_catalog.TryGet(instrument, out _))
         {
             throw new InvalidOperationException(
-                $"Instrument {instrument.Value} is not in the catalog.");
+                $"合约 {instrument.Value} 不在合约目录中。");
         }
 
         if (start >= end)
         {
-            throw new ArgumentException("Start must be before end.", nameof(start));
+            throw new ArgumentException("开始时间必须早于结束时间。", nameof(start));
+        }
+
+        start = MarketTime.FloorToMinute(start);
+        end = MarketTime.FloorToMinute(end);
+        if (start >= end)
+        {
+            throw new ArgumentException(
+                "开始和结束时间必须至少覆盖一个完整分钟。",
+                nameof(start));
         }
 
         var records = new List<RawMarketDataRecord>();

@@ -85,6 +85,58 @@ public sealed class DuckDbRawMarketDataStoreTests
     }
 
     [Test]
+    public async Task ReopenedCheckpointCoversAllRawSequences()
+    {
+        var path = Path.Combine(_directory, "sequence-seed.duckdb");
+        await using (var store = new DuckDbRawMarketDataStore(path))
+        {
+            await store.OpenAsync(CancellationToken.None);
+            await store.WriteRawBatchAsync(
+                new[] { Record(1), Record(2), Record(3) },
+                CancellationToken.None);
+        }
+
+        await using var reopened = new DuckDbRawMarketDataStore(path);
+        var checkpoint = await reopened.GetCheckpointAsync(CancellationToken.None);
+        Assert.That(checkpoint, Is.EqualTo(3));
+
+        var sequence = new MarketEventSequence(checkpoint ?? 0);
+        var next = sequence.Next();
+        Assert.That(next, Is.EqualTo(4));
+        await reopened.WriteRawBatchAsync(
+            new[] { Record(next) },
+            CancellationToken.None);
+        Assert.That(
+            await reopened.GetCheckpointAsync(CancellationToken.None),
+            Is.EqualTo(4));
+    }
+
+    [Test]
+    public async Task CheckpointDoesNotRegressWhenSequenceRepeats()
+    {
+        var path = Path.Combine(_directory, "checkpoint-monotonic.duckdb");
+        await using var store = new DuckDbRawMarketDataStore(path);
+        await store.OpenAsync(CancellationToken.None);
+        await store.WriteRawBatchAsync(
+            new[] { Record(100) },
+            CancellationToken.None);
+        await store.WriteRawBatchAsync(
+            new[] { Record(1) },
+            CancellationToken.None);
+
+        Assert.That(
+            await store.GetCheckpointAsync(CancellationToken.None),
+            Is.EqualTo(100));
+
+        await store.WriteRawBatchAsync(
+            new[] { Record(101) },
+            CancellationToken.None);
+        Assert.That(
+            await store.GetCheckpointAsync(CancellationToken.None),
+            Is.EqualTo(101));
+    }
+
+    [Test]
     public async Task WriterDrainsQueueOnDispose()
     {
         var path = Path.Combine(_directory, "writer.duckdb");
@@ -449,6 +501,71 @@ public sealed class DuckDbRawMarketDataStoreTests
                 Is.True,
                 resolution.ToString());
         }
+    }
+
+    [Test]
+    public async Task RebuildsWholeTradingDayFromStableSessionStart()
+    {
+        var path = Path.Combine(_directory, "derived-day.duckdb");
+        var catalog = Catalog();
+        var instrument = InstrumentIdFactory.Create(CatalogKey("RB2701"));
+        var tradingDay = new DateOnly(2026, 12, 3);
+        var start = new DateTimeOffset(
+            2026,
+            12,
+            3,
+            9,
+            3,
+            0,
+            TimeSpan.FromHours(8));
+        var minutes = Enumerable.Range(0, 2)
+            .Select(index => Bar(0, 3000m) with
+            {
+                Instrument = instrument,
+                TradingDay = tradingDay,
+                SessionId = "Morning-1",
+                Start = start.AddMinutes(index),
+                End = start.AddMinutes(index + 1)
+            })
+            .ToArray();
+        await using var store = new DuckDbRawMarketDataStore(path);
+        await store.UpsertMinuteBarsAsync(minutes, CancellationToken.None);
+        var rebuilder = new DerivedBarRebuilder(store, store, catalog);
+
+        await rebuilder.RebuildTradingDayAsync(
+            instrument,
+            tradingDay,
+            CancellationToken.None);
+        await rebuilder.RebuildTradingDayAsync(
+            instrument,
+            tradingDay,
+            CancellationToken.None);
+
+        var fiveMinute = await ReadDerivedBars(
+            store,
+            instrument,
+            BarResolution.FiveMinutes,
+            new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.FromHours(8)),
+            new DateTimeOffset(2026, 12, 3, 11, 0, 0, TimeSpan.FromHours(8)));
+
+        Assert.That(fiveMinute, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                fiveMinute[0].Start,
+                Is.EqualTo(new DateTimeOffset(
+                    2026,
+                    12,
+                    3,
+                    9,
+                    0,
+                    0,
+                    TimeSpan.FromHours(8))));
+            Assert.That(fiveMinute[0].IsComplete, Is.False);
+            Assert.That(
+                fiveMinute[0].Quality,
+                Is.EqualTo(DataQuality.Partial));
+        });
     }
 
     [Test]

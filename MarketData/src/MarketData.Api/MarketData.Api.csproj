@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\MarketData.Consumer\MarketData.Consumer.csproj" />
     <ProjectReference Include="..\MarketData.Archive.Parquet\MarketData.Archive.Parquet.csproj" />
+    <ProjectReference Include="..\MarketData.Observability\MarketData.Observability.csproj" />
     <ProjectReference Include="..\MarketData.Persistence.DuckDB\MarketData.Persistence.DuckDB.csproj" />
   </ItemGroup>
   <ItemGroup>

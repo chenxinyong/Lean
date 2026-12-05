@@ -93,7 +93,7 @@ public static class MarketDataEndpoints
                             ignoreCase: true,
                             out MarketEventKind parsed))
                         {
-                            return Results.BadRequest($"Unsupported event kind '{kind}'.");
+                            return Results.BadRequest($"不支持的事件类型“{kind}”。");
                         }
 
                         parsedKind = parsed;

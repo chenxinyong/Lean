@@ -9,11 +9,14 @@ public sealed class CtpMarketEventNormalizer
     private readonly InstrumentCatalog _catalog;
     private readonly Dictionary<InstrumentId, SessionCalendar> _calendars = [];
     private readonly Dictionary<InstrumentId, DateTimeOffset> _lastExchangeTimes = [];
-    private long _sequence;
+    private readonly MarketEventSequence _sequence;
 
-    public CtpMarketEventNormalizer(InstrumentCatalog catalog)
+    public CtpMarketEventNormalizer(
+        InstrumentCatalog catalog,
+        MarketEventSequence? sequence = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+        _sequence = sequence ?? new MarketEventSequence();
     }
 
     public long Normalized { get; private set; }
@@ -40,8 +43,8 @@ public sealed class CtpMarketEventNormalizer
         if (!found)
         {
             Rejected++;
-            error = $"No unique instrument mapping for " +
-                $"{snapshot.ExchangeId}/{snapshot.InstrumentId}.";
+            error = $"找不到唯一的合约映射：" +
+                $"{snapshot.ExchangeId}/{snapshot.InstrumentId}。";
             return false;
         }
 
@@ -49,8 +52,8 @@ public sealed class CtpMarketEventNormalizer
             !TryGetCalendar(instrument).TryResolve(exchangeTime, out var sessionMatch))
         {
             Rejected++;
-            error = $"Tick time {snapshot.ActionDay} {snapshot.UpdateTime} " +
-                $"is outside configured sessions for {snapshot.InstrumentId}.";
+            error = $"行情时间 {snapshot.ActionDay} {snapshot.UpdateTime} " +
+                $"不在合约 {snapshot.InstrumentId} 的配置交易时段内。";
             return false;
         }
 
@@ -63,8 +66,8 @@ public sealed class CtpMarketEventNormalizer
             tradingDay != sessionMatch.TradingDay)
         {
             Rejected++;
-            error = $"CTP trading day {snapshot.TradingDay} does not match " +
-                $"the resolved trading day {sessionMatch.TradingDay:yyyyMMdd}.";
+            error = $"CTP 交易日 {snapshot.TradingDay} 与解析出的交易日 " +
+                $"{sessionMatch.TradingDay:yyyyMMdd} 不一致。";
             return false;
         }
 
@@ -72,13 +75,13 @@ public sealed class CtpMarketEventNormalizer
             exchangeTime < previousTime)
         {
             Rejected++;
-            error = $"Out-of-order tick for {snapshot.InstrumentId}: " +
-                $"{exchangeTime:O} precedes {previousTime:O}.";
+            error = $"合约 {snapshot.InstrumentId} 的行情乱序：" +
+                $"{exchangeTime:O} 早于 {previousTime:O}。";
             return false;
         }
 
         _lastExchangeTimes[instrument.Id] = exchangeTime;
-        var sequence = Interlocked.Increment(ref _sequence);
+        var sequence = _sequence.Next();
         AddTrade(events, snapshot, instrument.Id, exchangeTime, sequence);
         AddQuote(events, snapshot, instrument.Id, exchangeTime, sequence);
         AddState(events, snapshot, instrument.Id, exchangeTime, sequence);

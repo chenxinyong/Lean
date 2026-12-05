@@ -7,9 +7,16 @@ namespace MarketData.Adapters.Ctp;
 
 public sealed class FtdcMdSession : IDisposable
 {
+    private static readonly TimeSpan DefaultLoginTimeout =
+        TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan DefaultSubscriptionTimeout =
+        TimeSpan.FromSeconds(15);
+
     private readonly CtpSettings _settings;
     private readonly FtdcMdAdapter _adapter;
     private readonly Channel<CtpTickSnapshot> _ticks;
+    private readonly TimeSpan _loginTimeout;
+    private readonly TimeSpan _subscriptionTimeout;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _subscriptions =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly TaskCompletionSource<CtpLoginResult> _login =
@@ -27,18 +34,28 @@ public sealed class FtdcMdSession : IDisposable
         CtpSettings settings,
         string flowPath,
         int queueCapacity = 100_000,
-        CtpSessionConnectionEvents? events = null)
+        CtpSessionConnectionEvents? events = null,
+        TimeSpan? loginTimeout = null,
+        TimeSpan? subscriptionTimeout = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _events = events;
         _settings.Validate();
+        _loginTimeout = loginTimeout ?? DefaultLoginTimeout;
+        _subscriptionTimeout = subscriptionTimeout ?? DefaultSubscriptionTimeout;
+        if (_loginTimeout <= TimeSpan.Zero || _subscriptionTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(loginTimeout),
+                "连接超时时间必须大于 0。");
+        }
 
         if (queueCapacity <= 0)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(queueCapacity),
                 queueCapacity,
-                "Queue capacity must be positive.");
+                "队列容量必须大于 0。");
         }
 
         _adapter = new FtdcMdAdapter(flowPath, false, false);
@@ -46,7 +63,7 @@ public sealed class FtdcMdSession : IDisposable
         {
             SingleReader = false,
             SingleWriter = true,
-            FullMode = BoundedChannelFullMode.DropWrite
+            FullMode = BoundedChannelFullMode.Wait
         });
         _adapter.OnFrontEvent += OnFrontEvent;
         _adapter.OnRspEvent += OnResponse;
@@ -60,7 +77,7 @@ public sealed class FtdcMdSession : IDisposable
             this);
         if (Interlocked.Exchange(ref _connectStarted, 1) != 0)
         {
-            throw new InvalidOperationException("The MD session has already been started.");
+            throw new InvalidOperationException("MD 会话已经启动。");
         }
 
         _adapter.RegisterFront(_settings.MarketDataFrontAddress);
@@ -68,7 +85,22 @@ public sealed class FtdcMdSession : IDisposable
             SessionConnectionState.Connecting,
             DateTimeOffset.UtcNow));
         _adapter.Init();
-        return await _login.Task.WaitAsync(cancellationToken);
+        using var timeout = new CancellationTokenSource(_loginTimeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            timeout.Token);
+        try
+        {
+            return await _login.Task.WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException) when (
+            !cancellationToken.IsCancellationRequested)
+        {
+            var exception = new TimeoutException(
+                $"MD 登录超时（{_loginTimeout}）。");
+            _login.TrySetException(exception);
+            throw exception;
+        }
     }
 
     public async ValueTask<CtpTickSnapshot> SubscribeAsync(
@@ -86,7 +118,7 @@ public sealed class FtdcMdSession : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(instrumentId);
         if (!_login.Task.IsCompletedSuccessfully)
         {
-            throw new InvalidOperationException("The MD session must be logged in before subscribing.");
+            throw new InvalidOperationException("MD 会话尚未登录，无法订阅。");
         }
 
         var subscribed = _subscriptions.GetOrAdd(
@@ -103,10 +135,26 @@ public sealed class FtdcMdSession : IDisposable
         {
             _subscriptions.TryRemove(instrumentId, out _);
             throw new InvalidOperationException(
-                $"SubscribeMarketData returned {result} for {instrumentId}.");
+                $"行情订阅请求返回错误码 {result}（合约 {instrumentId}）。");
         }
 
-        await subscribed.Task.WaitAsync(cancellationToken);
+        using var timeout = new CancellationTokenSource(_subscriptionTimeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            timeout.Token);
+        try
+        {
+            await subscribed.Task.WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException) when (
+            !cancellationToken.IsCancellationRequested)
+        {
+            _subscriptions.TryRemove(instrumentId, out _);
+            var exception = new TimeoutException(
+                $"行情订阅 {instrumentId} 超时（{_subscriptionTimeout}）。");
+            subscribed.TrySetException(exception);
+            throw exception;
+        }
     }
 
     public IAsyncEnumerable<CtpTickSnapshot> ReadAsync(
@@ -157,7 +205,7 @@ public sealed class FtdcMdSession : IDisposable
             }
         }
 
-        throw new InvalidOperationException("The market-data tick stream completed.");
+        throw new InvalidOperationException("行情 tick 流已结束。");
     }
 
     private void OnFrontEvent(object? sender, OnFrontEventArgs arguments)
@@ -185,16 +233,21 @@ public sealed class FtdcMdSession : IDisposable
             if (result != 0)
             {
                 _login.TrySetException(new InvalidOperationException(
-                    $"MD ReqUserLogin returned {result}."));
+                    $"MD 登录请求返回错误码 {result}。"));
             }
         }
         else if (arguments.EventType == EnumOnFrontType.OnFrontDisconnected)
         {
-            foreach (var instrument in _subscriptions.Keys)
+            var exception = new IOException(
+                $"CTP 行情前置已断开：原因={arguments.Reason}。");
+            _login.TrySetException(exception);
+            foreach (var subscription in _subscriptions)
             {
-                _events?.VolumeBaselineReset?.Invoke(instrument);
+                _events?.VolumeBaselineReset?.Invoke(subscription.Key);
+                subscription.Value.TrySetException(exception);
             }
 
+            _subscriptions.Clear();
             _events?.StateChanged?.Invoke(new(
                 SessionConnectionState.Disconnected,
                 DateTimeOffset.UtcNow,
@@ -218,9 +271,26 @@ public sealed class FtdcMdSession : IDisposable
     {
         if (arguments.EventType == EnumOnRspType.OnRspSubMarketData)
         {
-            var instrumentId = arguments.Param == IntPtr.Zero
-                ? string.Empty
-                : Conv.P2S<ThostFtdcSpecificInstrumentField>(arguments.Param).InstrumentID;
+            if (arguments.Param == IntPtr.Zero)
+            {
+                if (!arguments.RspInfo.IsSuccess())
+                {
+                    var failure = new InvalidOperationException(
+                        "行情订阅失败：" +
+                        arguments.RspInfo.GetMessage());
+                    foreach (var pending in _subscriptions)
+                    {
+                        pending.Value.TrySetException(failure);
+                    }
+
+                    _subscriptions.Clear();
+                }
+
+                return;
+            }
+
+            var instrumentId =
+                Conv.P2S<ThostFtdcSpecificInstrumentField>(arguments.Param).InstrumentID;
             if (!_subscriptions.TryGetValue(instrumentId, out var completion))
             {
                 return;
@@ -233,7 +303,7 @@ public sealed class FtdcMdSession : IDisposable
             else
             {
                 completion.TrySetException(new InvalidOperationException(
-                    $"Market-data subscription for {instrumentId} failed: " +
+                    $"行情订阅 {instrumentId} 失败：" +
                     arguments.RspInfo.GetMessage()));
             }
 
@@ -248,7 +318,7 @@ public sealed class FtdcMdSession : IDisposable
         if (!arguments.RspInfo.IsSuccess())
         {
             _login.TrySetException(new InvalidOperationException(
-                $"MD login failed: {arguments.RspInfo.GetMessage()}"));
+                $"MD 登录失败：{arguments.RspInfo.GetMessage()}"));
             return;
         }
 

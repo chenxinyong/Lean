@@ -22,7 +22,7 @@ public sealed class MarketDataQueryService : IMarketDataQueryService
         if (instrumentId <= 0)
         {
             throw new ArgumentException(
-                "Instrument id must be positive.",
+                "instrumentId 必须为正数。",
                 nameof(instrumentId));
         }
 
@@ -32,7 +32,7 @@ public sealed class MarketDataQueryService : IMarketDataQueryService
             out var parsedResolution))
         {
             throw new ArgumentException(
-                $"Unsupported resolution '{resolution}'.",
+                $"不支持的 resolution“{resolution}”。",
                 nameof(resolution));
         }
 

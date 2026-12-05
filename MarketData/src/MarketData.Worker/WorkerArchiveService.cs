@@ -1,5 +1,7 @@
+using System.Globalization;
 using MarketData.Abstractions;
 using MarketData.Archive.Parquet;
+using MarketData.Core;
 
 namespace MarketData.Worker;
 
@@ -20,17 +22,65 @@ public sealed class WorkerArchiveService
     private readonly IMinuteBarStore _minuteStore;
     private readonly IDerivedBarStore _derivedStore;
     private readonly ParquetArchive _archive;
+    private readonly string? _statePath;
 
     public WorkerArchiveService(
         IRawMarketDataStore rawStore,
         IMinuteBarStore minuteStore,
         IDerivedBarStore derivedStore,
-        ParquetArchive archive)
+        ParquetArchive archive,
+        string? statePath = null)
     {
         _rawStore = rawStore ?? throw new ArgumentNullException(nameof(rawStore));
         _minuteStore = minuteStore ?? throw new ArgumentNullException(nameof(minuteStore));
         _derivedStore = derivedStore ?? throw new ArgumentNullException(nameof(derivedStore));
         _archive = archive ?? throw new ArgumentNullException(nameof(archive));
+        _statePath = statePath;
+    }
+
+    public async ValueTask<DateOnly?> ReadArchivedThroughAsync(
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(_statePath) ||
+            !File.Exists(_statePath))
+        {
+            return null;
+        }
+
+        var text = await File.ReadAllTextAsync(
+            _statePath,
+            cancellationToken);
+        return DateOnly.TryParseExact(
+            text.Trim(),
+            "yyyyMMdd",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out var day)
+            ? day
+            : null;
+    }
+
+    public async ValueTask WriteArchivedThroughAsync(
+        DateOnly tradingDay,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(_statePath))
+        {
+            return;
+        }
+
+        var directory = Path.GetDirectoryName(_statePath);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var temporaryPath = _statePath + ".tmp";
+        await File.WriteAllTextAsync(
+            temporaryPath,
+            tradingDay.ToString("yyyyMMdd", CultureInfo.InvariantCulture),
+            cancellationToken);
+        File.Move(temporaryPath, _statePath, overwrite: true);
     }
 
     public async ValueTask<int> ArchiveDayAsync(
@@ -38,17 +88,21 @@ public sealed class WorkerArchiveService
         DateOnly tradingDay,
         CancellationToken cancellationToken)
     {
-        var start = new DateTimeOffset(
-            tradingDay.AddDays(-1).ToDateTime(
-                new TimeOnly(20, 0),
-                DateTimeKind.Unspecified),
-            TimeSpan.FromHours(8));
-        var end = new DateTimeOffset(
-            tradingDay.ToDateTime(new TimeOnly(16, 0), DateTimeKind.Unspecified),
-            TimeSpan.FromHours(8));
         var partitions = 0;
+        var entries = new List<ParquetArchiveEntry>();
         foreach (var item in plan)
         {
+            var calendar = new SessionCalendar(
+                item.Definition.TradingSessions,
+                ChinaFuturesSessions.TimeZone);
+            if (!calendar.TryGetTradingDayRange(
+                tradingDay,
+                out var start,
+                out var end))
+            {
+                continue;
+            }
+
             var raw = new List<RawMarketDataRecord>();
             await foreach (var record in _rawStore.ReplayAsync(
                 item.Definition.Id,
@@ -61,10 +115,10 @@ public sealed class WorkerArchiveService
 
             if (raw.Count > 0)
             {
-                await _archive.WriteRawAsync(
+                entries.Add(await _archive.WriteRawAsync(
                     tradingDay,
                     raw,
-                    cancellationToken);
+                    cancellationToken));
                 partitions++;
             }
 
@@ -92,17 +146,22 @@ public sealed class WorkerArchiveService
                 }
             }
 
-            var entries = await _archive.WriteBarsAsync(
+            var barEntries = await _archive.WriteBarsAsync(
                 bars,
                 cancellationToken);
-            partitions += entries.Count;
+            entries.AddRange(barEntries);
+            partitions += barEntries.Count;
         }
 
-        if (partitions > 0 &&
-            !await _archive.VerifyAsync(cancellationToken))
+        foreach (var entry in entries)
         {
-            throw new InvalidDataException(
-                $"Archive verification failed for trading day {tradingDay:yyyy-MM-dd}.");
+            if (!await _archive.VerifyEntryAsync(
+                entry,
+                cancellationToken))
+            {
+                throw new InvalidDataException(
+                    $"归档校验失败：{entry.RelativePath}（交易日 {tradingDay:yyyy-MM-dd}）。");
+            }
         }
 
         return partitions;

@@ -101,7 +101,7 @@ public sealed class CtpSymbolMapper
         if (length == 0)
         {
             throw new InvalidOperationException(
-                $"Instrument '{instrumentId}' does not contain a product prefix.");
+                $"合约“{instrumentId}”不包含品种前缀。");
         }
 
         return instrumentId[..length];

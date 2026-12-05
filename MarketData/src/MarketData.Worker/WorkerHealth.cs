@@ -84,8 +84,22 @@ public sealed class WorkerHealth
             ref _lastArchivedDayNumber,
             tradingDay.DayNumber);
 
-    public void IncrementRejectedSnapshot() =>
+    public long IncrementRejectedSnapshot() =>
         Interlocked.Increment(ref _rejectedSnapshots);
+
+    public bool IsHealthy =>
+        IsConnected &&
+        Volatile.Read(ref _failure) is null &&
+        Interlocked.Read(ref _dropped) == 0;
+
+    public bool HasFailure => Volatile.Read(ref _failure) is not null;
+
+    public int ExpectedShardCount =>
+        Volatile.Read(ref _expectedShardCount);
+
+    public int ConnectedShardCount =>
+        _shardStates.Values.Count(state =>
+            state == SessionConnectionState.Connected);
 
     public async ValueTask WriteAsync(
         string path,
@@ -95,9 +109,7 @@ public sealed class WorkerHealth
         var payload = new
         {
             state = ((SessionConnectionState)Volatile.Read(ref _state)).ToString(),
-            healthy = IsConnected &&
-                Volatile.Read(ref _failure) is null &&
-                Interlocked.Read(ref _dropped) == 0,
+            healthy = IsHealthy,
             checkpoint = Interlocked.Read(ref _checkpoint),
             written = Interlocked.Read(ref _written),
             dropped = Interlocked.Read(ref _dropped),

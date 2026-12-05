@@ -69,14 +69,66 @@ public sealed class ReconnectControllerTests
         Assert.DoesNotThrowAsync(controller.StopAsync);
     }
 
+    [Test]
+    public async Task ReconnectsAfterSessionDeliversEventAndEnds()
+    {
+        var first = new FakeSession(
+            failAfterConnect: true,
+            events: [CreateEvent()]);
+        var second = new FakeSession(failAfterConnect: false);
+        var sessions = new Queue<IMarketDataSession>([first, second]);
+        var states = new List<ConnectionStateChanged>();
+        await using var controller = new ReconnectController(
+            () => sessions.Dequeue(),
+            new ExponentialBackoff(
+                TimeSpan.FromMilliseconds(1),
+                TimeSpan.FromMilliseconds(2),
+                new Random(1)),
+            states.Add);
+        controller.AddSubscription("RB2701");
+
+        await controller.StartAsync(CancellationToken.None);
+        await second.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await controller.StopAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                states.Count(state =>
+                    state.State == SessionConnectionState.Connected),
+                Is.EqualTo(2));
+            Assert.That(
+                states.Any(state =>
+                    state.State == SessionConnectionState.Reconnecting),
+                Is.True);
+            Assert.That(states[^1].State, Is.EqualTo(SessionConnectionState.Stopped));
+        });
+    }
+
+    private static MarketDataEnvelope CreateEvent() =>
+        new(
+            new MarketEventHeader(
+                new InstrumentId(1),
+                DateTimeOffset.UtcNow,
+                DateTimeOffset.UtcNow,
+                1,
+                MarketEventKind.Trade,
+                "test",
+                DataQuality.Complete),
+            new TradeEvent(1m, 1, 1, 1m, TradeDirection.Unknown));
+
     private sealed class FakeSession : IMarketDataSession
     {
         private readonly bool _failAfterConnect;
+        private readonly IReadOnlyList<MarketDataEnvelope> _events;
         private readonly CancellationTokenSource _read = new();
 
-        public FakeSession(bool failAfterConnect)
+        public FakeSession(
+            bool failAfterConnect,
+            IReadOnlyList<MarketDataEnvelope>? events = null)
         {
             _failAfterConnect = failAfterConnect;
+            _events = events ?? [];
         }
 
         public List<string> Subscriptions { get; } = [];
@@ -110,6 +162,11 @@ public sealed class ReconnectControllerTests
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 _read.Token);
+            foreach (var marketEvent in _events)
+            {
+                yield return marketEvent;
+            }
+
             if (_failAfterConnect)
             {
                 await Task.CompletedTask;
