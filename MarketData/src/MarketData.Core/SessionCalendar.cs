@@ -4,15 +4,21 @@ namespace MarketData.Core;
 
 public sealed class SessionCalendar
 {
+    private static readonly TimeOnly NightSessionStart =
+        new(18, 0);
+
     private readonly IReadOnlyCollection<TradingSession> _sessions;
     private readonly TimeZoneInfo _timeZone;
+    private readonly ITradingCalendar? _tradingCalendar;
 
     public SessionCalendar(
         IEnumerable<TradingSession> sessions,
-        TimeZoneInfo timeZone)
+        TimeZoneInfo timeZone,
+        ITradingCalendar? tradingCalendar = null)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         _timeZone = timeZone ?? throw new ArgumentNullException(nameof(timeZone));
+        _tradingCalendar = tradingCalendar;
         _sessions = sessions.ToArray();
         if (_sessions.Count == 0)
         {
@@ -27,6 +33,14 @@ public sealed class SessionCalendar
     {
         start = default;
         end = default;
+        if (_tradingCalendar is not null)
+        {
+            return TryGetTradingDayRangeWithCalendar(
+                tradingDay,
+                ref start,
+                ref end);
+        }
+
         var found = false;
         for (var offset = -4; offset <= 0; offset++)
         {
@@ -67,6 +81,11 @@ public sealed class SessionCalendar
             for (var offset = -1; offset <= 0; offset++)
             {
                 var startDate = localDate.AddDays(offset);
+                if (!IsSessionDateAllowed(session, startDate))
+                {
+                    continue;
+                }
+
                 var start = CreateOffset(startDate, session.StartTime);
                 var end = session.CrossesMidnight
                     ? CreateOffset(startDate.AddDays(1), session.EndTime)
@@ -77,7 +96,12 @@ public sealed class SessionCalendar
                     continue;
                 }
 
-                var tradingDay = GetTradingDay(startDate, start, end, session);
+                var tradingDay = GetTradingDay(
+                    startDate,
+                    start,
+                    end,
+                    session,
+                    _tradingCalendar);
                 match = new TradingSessionMatch(
                     session,
                     start,
@@ -92,15 +116,120 @@ public sealed class SessionCalendar
         return false;
     }
 
+    private bool TryGetTradingDayRangeWithCalendar(
+        DateOnly tradingDay,
+        ref DateTimeOffset start,
+        ref DateTimeOffset end)
+    {
+        if (!_tradingCalendar!.IsTradingDay(tradingDay))
+        {
+            return false;
+        }
+
+        var found = false;
+        foreach (var session in _sessions)
+        {
+            if (IsNightSession(session))
+            {
+                DateOnly previousTradingDay;
+                try
+                {
+                    previousTradingDay =
+                        _tradingCalendar!.PreviousTradingDay(tradingDay);
+                }
+                catch (InvalidOperationException)
+                {
+                    continue;
+                }
+
+                if (_tradingCalendar!.IsNightSessionClosed(
+                    previousTradingDay))
+                {
+                    continue;
+                }
+
+                var sessionStart = CreateOffset(
+                    previousTradingDay,
+                    session.StartTime);
+                var sessionEnd = session.CrossesMidnight
+                    ? CreateOffset(
+                        previousTradingDay.AddDays(1),
+                        session.EndTime)
+                    : CreateOffset(previousTradingDay, session.EndTime);
+                if (!found || sessionStart < start)
+                {
+                    start = sessionStart;
+                }
+
+                if (!found || sessionEnd > end)
+                {
+                    end = sessionEnd;
+                }
+
+                found = true;
+                continue;
+            }
+
+            if (!_tradingCalendar!.IsTradingDay(tradingDay))
+            {
+                continue;
+            }
+
+            var dayStart = CreateOffset(tradingDay, session.StartTime);
+            var dayEnd = CreateOffset(tradingDay, session.EndTime);
+            if (!found || dayStart < start)
+            {
+                start = dayStart;
+            }
+
+            if (!found || dayEnd > end)
+            {
+                end = dayEnd;
+            }
+
+            found = true;
+        }
+
+        return found;
+    }
+
+    private bool IsSessionDateAllowed(
+        TradingSession session,
+        DateOnly startDate)
+    {
+        if (_tradingCalendar is null)
+        {
+            return startDate.DayOfWeek is not (
+                DayOfWeek.Saturday or DayOfWeek.Sunday);
+        }
+
+        if (!_tradingCalendar.IsTradingDay(startDate))
+        {
+            return false;
+        }
+
+        return !IsNightSession(session) ||
+            !_tradingCalendar.IsNightSessionClosed(startDate);
+    }
+
+    private static bool IsNightSession(TradingSession session) =>
+        session.StartTime >= NightSessionStart;
+
     private static DateOnly GetTradingDay(
         DateOnly startDate,
         DateTimeOffset start,
         DateTimeOffset end,
-        TradingSession session)
+        TradingSession session,
+        ITradingCalendar? tradingCalendar)
     {
         if (!session.CrossesMidnight && start.TimeOfDay < TimeSpan.FromHours(18))
         {
             return startDate;
+        }
+
+        if (tradingCalendar is not null)
+        {
+            return tradingCalendar.NextTradingDay(startDate);
         }
 
         var candidate = session.CrossesMidnight

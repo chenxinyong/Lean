@@ -78,7 +78,7 @@
   - Prometheus `/metrics`。
   - 可选 OTLP 导出。
 - Worker `/health`：健康 200，异常 503。
-- 140 个测试通过，Worker 冒烟验证 `/metrics`、`/health`、日志分流和 TraceId 关联。
+- 148 个测试通过，Worker 冒烟验证 `/metrics`、`/health`、日志分流和 TraceId 关联。
 
 **当前缺口：**
 

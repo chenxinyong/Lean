@@ -38,8 +38,15 @@
 - CZCE `PK`、`UR`、`SF`、`SM` 移除夜盘。
 - 移除错误的 `CZCE PS`；多晶硅 `PS` 属于 GFEX。
 
+## 交易日历
+
+交易日历独立放在 `data/calendars/`，规则见
+[calendars/README.md](calendars/README.md)。目前已录入 2026 年交易日和
+夜盘关闭日；2027 年日历需要在 2026-12-31 前补充。
+
 ## 尚未覆盖
 
-- 法定节假日、长假前夜盘关闭、交易日顺延：需要 `ExchangeTradingCalendar`。
+- `symbols.json` 还没有成为 Worker 的运行时品种目录，代码仍有硬编码品种表。
 - 品种交易时间的生效日期和历史版本：当前文件只代表 `reviewedAt` 时点。
 - 交易所临时公告、特殊交易日：需要人工更新并记录来源。
+- 2027 年度交易日历。

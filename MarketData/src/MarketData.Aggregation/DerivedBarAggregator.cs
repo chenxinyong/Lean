@@ -15,11 +15,15 @@ public sealed class DerivedBarAggregator
     ];
 
     private readonly InstrumentCatalog? _catalog;
+    private readonly ITradingCalendar? _tradingCalendar;
     private readonly Dictionary<InstrumentId, SessionCalendar> _calendars = [];
 
-    public DerivedBarAggregator(InstrumentCatalog? catalog = null)
+    public DerivedBarAggregator(
+        InstrumentCatalog? catalog = null,
+        ITradingCalendar? tradingCalendar = null)
     {
         _catalog = catalog;
+        _tradingCalendar = tradingCalendar;
     }
 
     public IReadOnlyList<MarketBar> Aggregate(
@@ -296,7 +300,8 @@ public sealed class DerivedBarAggregator
         {
             calendar = new SessionCalendar(
                 definition.TradingSessions,
-                ChinaFuturesSessions.TimeZone);
+                ChinaFuturesSessions.TimeZone,
+                _tradingCalendar);
             _calendars[instrument] = calendar;
         }
 

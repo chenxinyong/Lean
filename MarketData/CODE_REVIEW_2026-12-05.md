@@ -7,7 +7,7 @@
 | 代码基线 | `master` 分支，提交 `6a88f4cb9`（platform）、`d7e20357a`（production worker） |
 | 审核范围 | `src/` 约 9,000 行 C#，`tests/` 约 2,500 行，部署脚本、配置、README |
 | 审核方式 | 全量静态代码阅读 + Release 全量测试 + 关键运行时行为实测 |
-| 测试结果 | 审核时 `73 passed / 0 failed`；修复后 `140 passed / 0 failed` |
+| 测试结果 | 审核时 `73 passed / 0 failed`；修复后 `148 passed / 0 failed` |
 | 审核结论 | **架构方向正确，但生产就绪度不足**：存在 4 个阻断级缺陷、10 个重要缺陷，当前不建议直接上生产 |
 | 修复进展 | P0-1～P0-4、P1-1～P1-10 已修复，P2 已收尾（P2-4 为性能缓解）；详见第 11 节 |
 
@@ -797,7 +797,7 @@ read: 2
 
 ### 11.1 回归结果
 
-- `dotnet test MarketData/MarketData.sln --configuration Release`：**140 passed / 0 failed**（Architecture 5、Parquet 4、DuckDB 14、Api 7、Ctp 110）。
+- `dotnet test MarketData/MarketData.sln --configuration Release`：**148 passed / 0 failed**（Architecture 5、Parquet 4、DuckDB 14、Api 7、Ctp 118）。
 - Worker 宿主冒烟测试：使用临时 DuckDB 路径和占位 CTP 配置启动 `MarketData.Worker.exe`，Kestrel 正常监听 `127.0.0.1:5080`；`GET /api/schema` 返回 200，`GET /api/bars` 返回 200（与 Worker 共享同一 DuckDB），`GET /api/stream` 返回 200 `text/event-stream` 并保持连接。
 - Worker 宿主集成测试：`WorkerHostSharesEventHubWithApiConsumer` 验证 Worker 进程内的 API 消费者与 Worker 使用同一个 `MarketEventHub` singleton。
 - 性能门禁：`dotnet run --project MarketData/benchmarks/MarketData.Benchmarks --configuration Release` 退出码 0；minute-aggregation 约 671k ops/s、P99 3.9 µs，raw-writer P99 约 164 ms（在门禁范围内）。
@@ -841,7 +841,7 @@ read: 2
 2. **定期全量归档校验**：请求路径已改为只校验目标分区；建议增加一个离线/定时任务定期运行 `ParquetArchive.VerifyAsync`，并把结果写入健康文件或指标，避免归档损坏长期不可见。
 3. **独立 API 的定位**：Worker 已内置 API。若仍需独立 API，应明确它只读离线数据库/归档，或引入单独的只读副本/查询服务，不能与 Worker 同时打开同一个 DuckDB。
 4. **长稳与性能**：重跑 benchmarks，重点观察 50+ 品种、连续多日运行时的 RSS、派生重建耗时和 DuckDB 队列深度。
-5. **节假日日历**：当前交易日历只处理周末和固定时段，尚未覆盖法定节假日；归档补扫会跳过周末，但节假日的空分区仍会推进游标。若需要精确的交易日/节假日判定，建议引入可配置的交易日历。
+5. **节假日日历**：已加入 `TradingCalendar` 和 2026 年显式交易日/夜盘关闭日，`SessionCalendar` 支持节假日、长假和节前夜盘关闭；2027 年日历需在 2026 年底前补充。`symbols.json` 尚未成为运行时品种目录，代码仍有硬编码品种表。
 
 ---
 

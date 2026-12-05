@@ -11,13 +11,17 @@ public static class ChinaFuturesSessions
             "China Standard Market Time",
             "China Standard Market Time");
 
-    public static SessionCalendar Create(string exchange, string product)
+    public static SessionCalendar Create(
+        string exchange,
+        string product,
+        ITradingCalendar? tradingCalendar = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(exchange);
         ArgumentException.ThrowIfNullOrWhiteSpace(product);
         return new SessionCalendar(
             CreateSessions(exchange, product),
-            TimeZone);
+            TimeZone,
+            tradingCalendar);
     }
 
     public static TradingSession[] CreateSessions(string exchange, string product)

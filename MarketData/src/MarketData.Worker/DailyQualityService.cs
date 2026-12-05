@@ -41,17 +41,20 @@ public sealed class DailyQualityService
     private readonly IMinuteBarStore _minuteStore;
     private readonly ILogger _logger;
     private readonly string _outputDirectory;
+    private readonly ITradingCalendar? _tradingCalendar;
 
     public DailyQualityService(
         IMinuteBarStore minuteStore,
         ILogger logger,
-        string outputDirectory)
+        string outputDirectory,
+        ITradingCalendar? tradingCalendar = null)
     {
         _minuteStore = minuteStore ??
             throw new ArgumentNullException(nameof(minuteStore));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _outputDirectory = outputDirectory ??
             throw new ArgumentNullException(nameof(outputDirectory));
+        _tradingCalendar = tradingCalendar;
     }
 
     public async ValueTask<DailyQualityReport> BuildAsync(
@@ -71,7 +74,8 @@ public sealed class DailyQualityService
 
             var calendar = new SessionCalendar(
                 item.Definition.TradingSessions,
-                ChinaFuturesSessions.TimeZone);
+                ChinaFuturesSessions.TimeZone,
+                _tradingCalendar);
             var expectedMinutes = 0;
             var barCount = 0;
             var gapBars = 0;

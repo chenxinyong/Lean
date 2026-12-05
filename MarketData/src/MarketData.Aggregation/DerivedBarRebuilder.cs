@@ -8,17 +8,20 @@ public sealed class DerivedBarRebuilder
     private readonly IMinuteBarStore _minuteStore;
     private readonly IDerivedBarStore _derivedStore;
     private readonly InstrumentCatalog? _catalog;
+    private readonly ITradingCalendar? _tradingCalendar;
     private readonly DerivedBarAggregator _aggregator;
 
     public DerivedBarRebuilder(
         IMinuteBarStore minuteStore,
         IDerivedBarStore derivedStore,
-        InstrumentCatalog? catalog = null)
+        InstrumentCatalog? catalog = null,
+        ITradingCalendar? tradingCalendar = null)
     {
         _minuteStore = minuteStore ?? throw new ArgumentNullException(nameof(minuteStore));
         _derivedStore = derivedStore ?? throw new ArgumentNullException(nameof(derivedStore));
         _catalog = catalog;
-        _aggregator = new DerivedBarAggregator(catalog);
+        _tradingCalendar = tradingCalendar;
+        _aggregator = new DerivedBarAggregator(catalog, tradingCalendar);
     }
 
     public bool CanRebuildTradingDay => _catalog is not null;
@@ -56,7 +59,8 @@ public sealed class DerivedBarRebuilder
 
         var calendar = new SessionCalendar(
             definition.TradingSessions,
-            ChinaFuturesSessions.TimeZone);
+            ChinaFuturesSessions.TimeZone,
+            _tradingCalendar);
         if (!calendar.TryGetTradingDayRange(
             tradingDay,
             out var start,

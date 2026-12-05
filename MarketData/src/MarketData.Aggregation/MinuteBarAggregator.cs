@@ -6,11 +6,15 @@ namespace MarketData.Aggregation;
 public sealed class MinuteBarAggregator : IBarAggregator
 {
     private readonly InstrumentCatalog _catalog;
+    private readonly ITradingCalendar? _tradingCalendar;
     private readonly Dictionary<InstrumentId, InstrumentState> _instruments = [];
 
-    public MinuteBarAggregator(InstrumentCatalog catalog)
+    public MinuteBarAggregator(
+        InstrumentCatalog catalog,
+        ITradingCalendar? tradingCalendar = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+        _tradingCalendar = tradingCalendar;
     }
 
     public bool TryProcess(
@@ -27,7 +31,9 @@ public sealed class MinuteBarAggregator : IBarAggregator
 
         if (!_instruments.TryGetValue(definition.Id, out var instrument))
         {
-            instrument = new InstrumentState(definition);
+            instrument = new InstrumentState(
+                definition,
+                _tradingCalendar);
             _instruments[definition.Id] = instrument;
         }
 
@@ -87,7 +93,9 @@ public sealed class MinuteBarAggregator : IBarAggregator
                     "不在合约目录中。");
             }
 
-            instrument = new InstrumentState(definition);
+            instrument = new InstrumentState(
+                definition,
+                _tradingCalendar);
             _instruments[definition.Id] = instrument;
         }
 
@@ -126,12 +134,15 @@ public sealed class MinuteBarAggregator : IBarAggregator
         private DateTimeOffset? _lastTradeTime;
         private WorkingBar? _active;
 
-        public InstrumentState(InstrumentDefinition definition)
+        public InstrumentState(
+            InstrumentDefinition definition,
+            ITradingCalendar? tradingCalendar)
         {
             _definition = definition;
             _calendar = new SessionCalendar(
                 definition.TradingSessions,
-                ChinaFuturesSessions.TimeZone);
+                ChinaFuturesSessions.TimeZone,
+                tradingCalendar);
         }
 
         public void ResetCumulativeBaseline()

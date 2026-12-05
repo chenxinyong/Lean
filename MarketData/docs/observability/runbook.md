@@ -235,8 +235,8 @@ Get-Content "$temp\logs\marketdata\marketdata-*.log" -Tail 100
 
 - `marketdata_bar_coverage` 是最近一次质量报告的覆盖率。
 - 覆盖率低于 99.5% 触发 `MarketDataBarCoverageLow`。
-- 当前交易日历未覆盖法定节假日；节假日覆盖率会偏低，需要后续接入
-  可配置交易日历。
+- 交易日历从 `data/calendars/*.json` 加载，已覆盖 2026 年节假日和夜盘
+  关闭日；2027 年日历需在 2026 年底前补充。
 
 ## 4. 安全
 

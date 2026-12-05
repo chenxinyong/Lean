@@ -100,8 +100,9 @@ quality/20261205.json
 - `status`：`Complete / Partial / Missing`
 
 顶层汇总 `coverage = barCount / expectedMinutes`，并写入
-`marketdata_bar_coverage`。注意：当前交易日历只处理周末和固定时段，
-法定节假日需要后续接入可配置交易日历，否则节假日覆盖率会偏低。
+`marketdata_bar_coverage`。Worker 从 `data/calendars/*.json` 加载显式交易日
+和夜盘关闭日；2026 年数据已录入。2027 年日历必须在 2026 年底前补充，否则
+跨年夜的交易日解析会失败。
 
 ## 5. 实施状态
 

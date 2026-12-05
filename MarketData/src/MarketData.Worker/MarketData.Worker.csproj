@@ -27,5 +27,11 @@
     <None Update="appsettings.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Include="..\..\data\symbols.json"
+          Link="data\symbols.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\data\calendars\*.json"
+          Link="data\calendars\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

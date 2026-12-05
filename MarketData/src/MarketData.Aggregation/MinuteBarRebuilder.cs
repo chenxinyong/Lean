@@ -8,15 +8,18 @@ public sealed class MinuteBarRebuilder
     private readonly InstrumentCatalog _catalog;
     private readonly IRawMarketDataStore _rawStore;
     private readonly IMinuteBarStore _barStore;
+    private readonly ITradingCalendar? _tradingCalendar;
 
     public MinuteBarRebuilder(
         InstrumentCatalog catalog,
         IRawMarketDataStore rawStore,
-        IMinuteBarStore barStore)
+        IMinuteBarStore barStore,
+        ITradingCalendar? tradingCalendar = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _rawStore = rawStore ?? throw new ArgumentNullException(nameof(rawStore));
         _barStore = barStore ?? throw new ArgumentNullException(nameof(barStore));
+        _tradingCalendar = tradingCalendar;
     }
 
     public async ValueTask<MinuteBarRebuildResult> RebuildAsync(
@@ -75,7 +78,9 @@ public sealed class MinuteBarRebuilder
             existing[bar.Start] = bar;
         }
 
-        var aggregator = new MinuteBarAggregator(_catalog);
+        var aggregator = new MinuteBarAggregator(
+            _catalog,
+            _tradingCalendar);
         var rebuilt = new Dictionary<DateTimeOffset, MarketBar>();
         foreach (var record in unique)
         {

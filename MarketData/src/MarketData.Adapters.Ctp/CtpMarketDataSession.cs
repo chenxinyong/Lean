@@ -24,7 +24,8 @@ public sealed class CtpMarketDataSession : IMarketDataSession
         Action<string>? rejectedSnapshot = null,
         MarketEventSequence? sequence = null,
         int maxConsecutiveRejections = DefaultMaxConsecutiveRejections,
-        int subscriptionBatchSize = 100)
+        int subscriptionBatchSize = 100,
+        ITradingCalendar? tradingCalendar = null)
     {
         if (maxConsecutiveRejections <= 0)
         {
@@ -51,7 +52,8 @@ public sealed class CtpMarketDataSession : IMarketDataSession
             subscriptionBatchSize: subscriptionBatchSize);
         _normalizer = new CtpMarketEventNormalizer(
             catalog ?? throw new ArgumentNullException(nameof(catalog)),
-            sequence);
+            sequence,
+            tradingCalendar);
         _rejectedSnapshot = rejectedSnapshot;
     }
 

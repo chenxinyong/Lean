@@ -10,17 +10,20 @@ public sealed class WorkerRecoveryService
     private readonly IRawMarketDataStore _rawStore;
     private readonly IMinuteBarStore _minuteStore;
     private readonly IDerivedBarStore _derivedStore;
+    private readonly ITradingCalendar? _tradingCalendar;
 
     public WorkerRecoveryService(
         InstrumentCatalog catalog,
         IRawMarketDataStore rawStore,
         IMinuteBarStore minuteStore,
-        IDerivedBarStore derivedStore)
+        IDerivedBarStore derivedStore,
+        ITradingCalendar? tradingCalendar = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _rawStore = rawStore ?? throw new ArgumentNullException(nameof(rawStore));
         _minuteStore = minuteStore ?? throw new ArgumentNullException(nameof(minuteStore));
         _derivedStore = derivedStore ?? throw new ArgumentNullException(nameof(derivedStore));
+        _tradingCalendar = tradingCalendar;
     }
 
     public async ValueTask<int> RecoverAsync(
@@ -40,11 +43,13 @@ public sealed class WorkerRecoveryService
         var minuteRebuilder = new MinuteBarRebuilder(
             _catalog,
             _rawStore,
-            _minuteStore);
+            _minuteStore,
+            _tradingCalendar);
         var derivedRebuilder = new DerivedBarRebuilder(
             _minuteStore,
             _derivedStore,
-            _catalog);
+            _catalog,
+            _tradingCalendar);
         foreach (var item in plan)
         {
             var hasRaw = false;

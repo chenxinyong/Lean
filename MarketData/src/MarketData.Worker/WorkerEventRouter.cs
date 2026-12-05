@@ -17,13 +17,15 @@ public sealed class WorkerEventRouter
         RawMarketDataWriter rawWriter,
         MinuteBarWriter barWriter,
         MarketEventHub eventHub,
-        InstrumentCatalog catalog)
+        InstrumentCatalog catalog,
+        ITradingCalendar? tradingCalendar = null)
     {
         _rawWriter = rawWriter ?? throw new ArgumentNullException(nameof(rawWriter));
         _barWriter = barWriter ?? throw new ArgumentNullException(nameof(barWriter));
         _eventHub = eventHub ?? throw new ArgumentNullException(nameof(eventHub));
         _aggregator = new MinuteBarAggregator(
-            catalog ?? throw new ArgumentNullException(nameof(catalog)));
+            catalog ?? throw new ArgumentNullException(nameof(catalog)),
+            tradingCalendar);
     }
 
     public void Route(in MarketDataEnvelope marketEvent)

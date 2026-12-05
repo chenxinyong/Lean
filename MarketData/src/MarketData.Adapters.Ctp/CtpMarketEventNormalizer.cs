@@ -10,13 +10,16 @@ public sealed class CtpMarketEventNormalizer
     private readonly Dictionary<InstrumentId, SessionCalendar> _calendars = [];
     private readonly Dictionary<InstrumentId, DateTimeOffset> _lastExchangeTimes = [];
     private readonly MarketEventSequence _sequence;
+    private readonly ITradingCalendar? _tradingCalendar;
 
     public CtpMarketEventNormalizer(
         InstrumentCatalog catalog,
-        MarketEventSequence? sequence = null)
+        MarketEventSequence? sequence = null,
+        ITradingCalendar? tradingCalendar = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _sequence = sequence ?? new MarketEventSequence();
+        _tradingCalendar = tradingCalendar;
     }
 
     public long Normalized { get; private set; }
@@ -160,7 +163,8 @@ public sealed class CtpMarketEventNormalizer
         {
             calendar = new SessionCalendar(
                 instrument.TradingSessions,
-                ChinaFuturesSessions.TimeZone);
+                ChinaFuturesSessions.TimeZone,
+                _tradingCalendar);
             _calendars[instrument.Id] = calendar;
         }
 

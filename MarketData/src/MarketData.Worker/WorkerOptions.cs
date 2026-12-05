@@ -49,6 +49,8 @@ public sealed class WorkerOptions
 
     public string QualityReportPath { get; set; } = "quality";
 
+    public string TradingCalendarPath { get; set; } = "data/calendars";
+
     public int MdShards { get; set; } = 1;
 
     public int RawQueueCapacity { get; set; } = 100_000;

@@ -42,6 +42,7 @@ public sealed class MarketDataWorker : BackgroundService
     private readonly Dictionary<string, SubscriptionPlanItem> _archivePlan =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly InstrumentFreshnessTracker _freshness = new();
+    private ITradingCalendar? _tradingCalendar;
     private SessionCalendar[] _sessionCalendars = [];
     private long _lastUniverseRefreshTicks;
 
@@ -71,6 +72,16 @@ public sealed class MarketDataWorker : BackgroundService
         try
         {
             ResolveRelativePaths();
+            _tradingCalendar = TradingCalendarLoader.Load(
+                _options.TradingCalendarPath,
+                _logger);
+            if (_options.AutoDiscover && _tradingCalendar is null)
+            {
+                throw new InvalidOperationException(
+                    "全市场自动发现必须加载交易日历；请检查 " +
+                    $"MarketData:TradingCalendarPath={_options.TradingCalendarPath}。");
+            }
+
             _logger.LogInformation(
                 "行情采集服务启动：数据库={DatabasePath}，健康文件={HealthPath}，" +
                 "归档目录={ArchivePath}，自动发现={AutoDiscover}，" +
@@ -149,7 +160,8 @@ public sealed class MarketDataWorker : BackgroundService
                 catalog,
                 _store,
                 _store,
-                _store);
+                _store,
+                _tradingCalendar);
             var recoveryEnd = DateTimeOffset.Now;
             var recoveryStart = recoveryEnd.AddDays(-2);
             using var recoveryActivity =
@@ -187,7 +199,8 @@ public sealed class MarketDataWorker : BackgroundService
                 _store,
                 _options.BarQueueCapacity,
                 Math.Max(1, _options.BatchSize / 10),
-                catalog: catalog);
+                catalog: catalog,
+                tradingCalendar: _tradingCalendar);
             _logger.LogInformation(
                 "写入器已启动：Raw 队列容量={RawQueue}，分钟线队列容量={BarQueue}。",
                 _options.RawQueueCapacity,
@@ -196,7 +209,8 @@ public sealed class MarketDataWorker : BackgroundService
                 _writer,
                 _barWriter,
                 _eventHub,
-                catalog);
+                catalog,
+                _tradingCalendar);
             _router = router;
             await recovery.HydrateAsync(
                 router.Aggregator,
@@ -212,7 +226,8 @@ public sealed class MarketDataWorker : BackgroundService
                 _store,
                 _store,
                 _archive,
-                Path.Combine(_options.ArchivePath, "archive-state.txt"));
+                Path.Combine(_options.ArchivePath, "archive-state.txt"),
+                _tradingCalendar);
             var archiveTime = TimeOnly.Parse(_options.ArchiveSchedule);
             var archivedThrough =
                 await archiveService.ReadArchivedThroughAsync(stoppingToken);
@@ -257,7 +272,8 @@ public sealed class MarketDataWorker : BackgroundService
                         },
                         eventSequence,
                         _options.MaxConsecutiveRejections,
-                        _options.SubscriptionBatchSize),
+                        _options.SubscriptionBatchSize,
+                        _tradingCalendar),
                     new ExponentialBackoff(
                         TimeSpan.FromMilliseconds(
                             _options.ReconnectInitialMilliseconds),
@@ -607,7 +623,8 @@ public sealed class MarketDataWorker : BackgroundService
                                 var quality = new DailyQualityService(
                                     _store,
                                     _logger,
-                                    _options.QualityReportPath);
+                                    _options.QualityReportPath,
+                                    _tradingCalendar);
                                 var qualityReport =
                                     await quality.BuildAsync(
                                         nextDay,
@@ -832,6 +849,12 @@ public sealed class MarketDataWorker : BackgroundService
         {
             _options.QualityReportPath =
                 ResolvePath(_options.QualityReportPath);
+        }
+
+        if (!string.IsNullOrWhiteSpace(_options.TradingCalendarPath))
+        {
+            _options.TradingCalendarPath =
+                ResolvePath(_options.TradingCalendarPath);
         }
     }
 
@@ -1070,11 +1093,12 @@ public sealed class MarketDataWorker : BackgroundService
     private static string PlanKey(SubscriptionPlanItem item) =>
         $"{item.Contract.ExchangeId}|{item.Contract.InstrumentId}";
 
-    private static SessionCalendar[] BuildSessionCalendars(
+    private SessionCalendar[] BuildSessionCalendars(
         IEnumerable<SubscriptionPlanItem> plan) =>
         plan.Select(item => new SessionCalendar(
                 item.Definition.TradingSessions,
-                ChinaFuturesSessions.TimeZone))
+                ChinaFuturesSessions.TimeZone,
+                _tradingCalendar))
             .ToArray();
 
     private void SetActivePlan(

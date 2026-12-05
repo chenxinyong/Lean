@@ -23,19 +23,22 @@ public sealed class WorkerArchiveService
     private readonly IDerivedBarStore _derivedStore;
     private readonly ParquetArchive _archive;
     private readonly string? _statePath;
+    private readonly ITradingCalendar? _tradingCalendar;
 
     public WorkerArchiveService(
         IRawMarketDataStore rawStore,
         IMinuteBarStore minuteStore,
         IDerivedBarStore derivedStore,
         ParquetArchive archive,
-        string? statePath = null)
+        string? statePath = null,
+        ITradingCalendar? tradingCalendar = null)
     {
         _rawStore = rawStore ?? throw new ArgumentNullException(nameof(rawStore));
         _minuteStore = minuteStore ?? throw new ArgumentNullException(nameof(minuteStore));
         _derivedStore = derivedStore ?? throw new ArgumentNullException(nameof(derivedStore));
         _archive = archive ?? throw new ArgumentNullException(nameof(archive));
         _statePath = statePath;
+        _tradingCalendar = tradingCalendar;
     }
 
     public async ValueTask<DateOnly?> ReadArchivedThroughAsync(
@@ -94,7 +97,8 @@ public sealed class WorkerArchiveService
         {
             var calendar = new SessionCalendar(
                 item.Definition.TradingSessions,
-                ChinaFuturesSessions.TimeZone);
+                ChinaFuturesSessions.TimeZone,
+                _tradingCalendar);
             if (!calendar.TryGetTradingDayRange(
                 tradingDay,
                 out var start,
