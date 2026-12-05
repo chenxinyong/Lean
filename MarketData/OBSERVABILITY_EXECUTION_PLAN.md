@@ -191,7 +191,7 @@ Step 1 实际落点：
       轮询 `/health` 与 `/metrics`、生成 Markdown 验证报告、PASS/NO_TICKS/FAIL 退出码
 - [x] 新增 `CtpFrontEnvironment`、TD 断开原因、TD 登录超时 EventId 3207
 - [x] Worker 致命失败后进程退出码 1（Windows SCM 可触发恢复）
-- [x] 全量测试：123 passed（Ctp 93）
+- [x] 全量测试：140 passed（Ctp 110）
 - [ ] 本地 Prometheus 实际抓取与告警规则加载（当前机器未安装 Prometheus，
       留待部署环境验证）
 
@@ -222,7 +222,7 @@ Step 1 实际落点：
       `docs/observability/benchmarks.md`
 - [x] 安全：`CtpSettings.ToString` 隐藏 Password/AuthCode、脱敏 UserId/AppId；
       `CtpFrontEnvironment` 只输出环境信息
-- [x] 全量测试：123 passed
+- [x] 全量测试：140 passed
 - [ ] BenchmarkDotNet 完整矩阵（当前自定义门禁已覆盖核心热路径，可选）
 
 ### 全市场自动订阅与质量报告（2026-12-05）

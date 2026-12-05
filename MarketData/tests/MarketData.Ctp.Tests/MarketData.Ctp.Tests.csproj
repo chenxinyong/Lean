@@ -13,6 +13,11 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
+    <None Include="..\..\data\symbols.json"
+          Link="data\symbols.json"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\MarketData.Adapters.Ctp\MarketData.Adapters.Ctp.csproj" />
     <ProjectReference Include="..\..\src\MarketData.Aggregation\MarketData.Aggregation.csproj" />
     <ProjectReference Include="..\..\src\MarketData.Core\MarketData.Core.csproj" />

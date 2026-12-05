@@ -98,6 +98,11 @@ with expected minutes, bar coverage, gaps and partial bars. See
 configuration, metrics and the 2026-12-05 validation result (852 futures,
 4 shards, 852 active subscriptions).
 
+Static product metadata lives in [data/symbols.json](data/symbols.json).
+It is reviewed against exchange rules; update policy and known corrections
+are documented in [data/README.md](data/README.md). It is not a substitute
+for an exchange trading calendar.
+
 ## Instrument catalog and sessions
 
 The neutral `InstrumentCatalog` creates a deterministic integer `InstrumentId` from an
