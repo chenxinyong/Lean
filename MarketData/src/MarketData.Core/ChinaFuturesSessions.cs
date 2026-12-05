@@ -42,7 +42,21 @@ public static class ChinaFuturesSessions
         new(StringComparer.Ordinal) { "BB", "FB", "JD", "LH", "RR" };
 
     private static readonly HashSet<string> CzceNoNightProducts =
-        new(StringComparer.Ordinal) { "AP", "CJ", "JR", "LR", "PM", "RI", "RS", "WH" };
+        new(StringComparer.Ordinal)
+        {
+            "AP",
+            "CJ",
+            "JR",
+            "LR",
+            "PK",
+            "PM",
+            "RI",
+            "RS",
+            "SF",
+            "SM",
+            "UR",
+            "WH"
+        };
 
     private static readonly HashSet<string> GfexNightProducts =
         new(StringComparer.Ordinal) { "LC", "PS", "SI" };
@@ -99,7 +113,7 @@ public static class ChinaFuturesSessions
                 ? null
                 : product switch
                 {
-                    "SC" or "LU" => new TimeOnly(2, 30),
+                    "SC" => new TimeOnly(2, 30),
                     "BC" => new TimeOnly(1, 0),
                     _ => new TimeOnly(23, 0)
                 },

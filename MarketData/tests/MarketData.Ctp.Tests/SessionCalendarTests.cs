@@ -65,6 +65,47 @@ public sealed class SessionCalendarTests
             Is.False);
     }
 
+    [Test]
+    public void IneLowSulfurFuelOilNightEndsAt2300()
+    {
+        var calendar = ChinaFuturesSessions.Create("INE", "LU");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                calendar.TryResolve(
+                    MarketTime(2026, 12, 3, 22, 30),
+                    out var night),
+                Is.True);
+            Assert.That(night.TradingDay, Is.EqualTo(new DateOnly(2026, 12, 4)));
+            Assert.That(
+                calendar.TryResolve(
+                    MarketTime(2026, 12, 3, 23, 30),
+                    out _),
+                Is.False);
+            Assert.That(
+                calendar.TryResolve(
+                    MarketTime(2026, 12, 4, 1, 0),
+                    out _),
+                Is.False);
+        });
+    }
+
+    [TestCase("PK")]
+    [TestCase("UR")]
+    [TestCase("SF")]
+    [TestCase("SM")]
+    public void ExcludesCzceProductsWithoutNightSession(string product)
+    {
+        var calendar = ChinaFuturesSessions.Create("CZCE", product);
+
+        Assert.That(
+            calendar.TryResolve(
+                MarketTime(2026, 12, 3, 21, 30),
+                out _),
+            Is.False);
+    }
+
     [TestCase("SHFE", "CU", 2026, 12, 4, 0, 30, "Night")]
     [TestCase("INE", "BC", 2026, 12, 4, 0, 30, "Night")]
     [TestCase("CFFEX", "IF", 2026, 12, 3, 10, 15, "Morning")]
