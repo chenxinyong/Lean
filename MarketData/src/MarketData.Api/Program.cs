@@ -9,6 +9,10 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddJsonFile(
+    "appsettings.Api.json",
+    optional: true,
+    reloadOnChange: false);
 builder.Host.UseMarketDataSerilog(
     builder.Configuration,
     AppContext.BaseDirectory);

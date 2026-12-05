@@ -456,7 +456,7 @@ CTP 回调线程生产速度超过消费者时，tick 被静默丢弃；Worker �
 **位置**
 
 - [MarketData.Api/Program.cs:21-31](src/MarketData.Api/Program.cs#L21-L31)
-- [MarketData.Api/appsettings.json:3](src/MarketData.Api/appsettings.json#L3)
+- [MarketData.Api/appsettings.Api.json:3](src/MarketData.Api/appsettings.Api.json#L3)
 - [MarketData.Worker/appsettings.json:3](src/MarketData.Worker/appsettings.json#L3)
 - [MarketDataWorker.cs:45](src/MarketData.Worker/MarketDataWorker.cs#L45)
 
