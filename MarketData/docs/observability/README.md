@@ -10,7 +10,10 @@
 | `benchmarks.md` | Tick 管道、分钟聚合、日志关闭路径性能门禁 |
 | `universe.md` | 全市场自动订阅、接收监控、每日质量报告 |
 | `validation/` | SimNow 自动化验证生成的报告 |
+| `validation/20261207-local-data-collection.md` | 2026-12-07 本地行情采集与可靠性验证清单 |
 | `../../tools/validate/simnow-validate.ps1` | SimNow Worker 端到端自动验证脚本 |
+| `../../tools/validate/collect-marketdata-evidence.ps1` | 对运行中的 Worker 采集 `/health`、`/metrics` 证据 |
+| `../../tools/validate/check-marketdata.py` | 离线检查 DuckDB Raw/分钟线质量 |
 
 ## 快速开始
 
@@ -54,3 +57,5 @@ Collector 的 `otlp/tempo` 和 `otlphttp/loki` 端点是示例，请替换为实
 OTel instrument 名不带 `_total`；Prometheus exporter 会给 Counter 追加
 `_total`。看板和告警使用 Prometheus 名称，例如
 `marketdata_ticks_received_total`、`marketdata_raw_dropped_total`。
+推送侧使用 `marketdata_push_connections`、`marketdata_push_batches_total`、
+`marketdata_push_ticks_total`、`marketdata_push_dropped_total`。

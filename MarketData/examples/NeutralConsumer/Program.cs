@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.SignalR.Client;
 
 var baseAddress = args.FirstOrDefault() ?? "http://127.0.0.1:5080";
-var instrumentId = args.Length > 1 ? int.Parse(args[1]) : 42;
+var instrumentId = args.Length > 1 ? int.Parse(args[1]) : 0;
 var apiKey = Environment.GetEnvironmentVariable("MARKETDATA_API_KEY");
 
 using var client = new HttpClient { BaseAddress = new Uri(baseAddress) };
@@ -44,7 +44,7 @@ await connection.StartAsync();
 
 var subscription = new
 {
-    instrumentIds = new[] { instrumentId },
+    instrumentIds = instrumentId > 0 ? new[] { instrumentId } : Array.Empty<int>(),
     kind = "Quote",
     mode = "Latest"
 };
@@ -57,11 +57,16 @@ await foreach (var batch in connection.StreamAsync<JsonElement>(
 {
     foreach (var tick in batch.GetProperty("ticks").EnumerateArray())
     {
+        var bid = tick.TryGetProperty("bidPrice1", out var bidValue)
+            ? bidValue.ToString()
+            : "-";
+        var ask = tick.TryGetProperty("askPrice1", out var askValue)
+            ? askValue.ToString()
+            : "-";
         Console.WriteLine(
             $"instrument={tick.GetProperty("instrumentId").GetInt32()} " +
             $"seq={tick.GetProperty("sequence").GetInt64()} " +
-            $"bid={tick.GetProperty("bidPrice1")} " +
-            $"ask={tick.GetProperty("askPrice1")}");
+            $"bid={bid} ask={ask}");
         if (++count >= 10)
         {
             return;

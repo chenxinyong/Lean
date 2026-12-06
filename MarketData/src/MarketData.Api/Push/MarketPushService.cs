@@ -15,14 +15,15 @@ namespace MarketData.Api.Push;
 public sealed class MarketPushService : BackgroundService
 {
     private static readonly Meter PushMeter = new("MarketData", "1.0.0");
+    // OTel 名称使用点号；Prometheus exporter 会转换为下划线并追加 _total。
     private static readonly Counter<long> PushTicks =
-        PushMeter.CreateCounter<long>("marketdata_push_ticks_total");
+        PushMeter.CreateCounter<long>("marketdata.push.ticks");
     private static readonly Counter<long> PushBatches =
-        PushMeter.CreateCounter<long>("marketdata_push_batches_total");
+        PushMeter.CreateCounter<long>("marketdata.push.batches");
     private static readonly Counter<long> PushDropped =
-        PushMeter.CreateCounter<long>("marketdata_push_dropped_total");
+        PushMeter.CreateCounter<long>("marketdata.push.dropped");
     private static readonly UpDownCounter<long> Connections =
-        PushMeter.CreateUpDownCounter<long>("marketdata_push_connections");
+        PushMeter.CreateUpDownCounter<long>("marketdata.push.connections");
 
     private readonly IMarketDataConsumer _consumer;
     private readonly MarketPushOptions _options;
