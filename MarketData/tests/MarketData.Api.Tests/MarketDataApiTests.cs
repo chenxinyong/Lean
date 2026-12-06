@@ -32,8 +32,8 @@ public sealed class MarketDataApiTests
 
         Assert.That(schema!.CoreVersion, Is.EqualTo(1));
         Assert.That(openApi, Does.Contain("/api/bars"));
-        Assert.That(openApi, Does.Contain("/api/stream"));
         Assert.That(openApi, Does.Contain("/api/archive/bars"));
+        Assert.That(openApi, Does.Not.Contain("/api/stream"));
     }
 
     [Test]
@@ -47,22 +47,6 @@ public sealed class MarketDataApiTests
         Assert.That(
             response.Content.Headers.ContentType!.MediaType,
             Is.EqualTo("application/problem+json"));
-    }
-
-    [Test]
-    public async Task StreamsServerSentQuote()
-    {
-        using var response = await _client.GetAsync(
-            "/api/stream?instrumentId=42&kind=Quote",
-            HttpCompletionOption.ResponseHeadersRead);
-        var body = await response.Content.ReadAsStringAsync();
-
-        Assert.That(response.IsSuccessStatusCode, Is.True);
-        Assert.That(
-            response.Content.Headers.ContentType!.MediaType,
-            Is.EqualTo("text/event-stream"));
-        Assert.That(body, Does.Contain("event: Quote"));
-        Assert.That(body, Does.Contain("data:"));
     }
 
     [Test]

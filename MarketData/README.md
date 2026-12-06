@@ -330,34 +330,32 @@ The service installation and credential guidance are in
 `MarketData.Consumer` exposes in-process streams, schema metadata, and historical bar
 queries without LEAN or CTP types. The production Worker hosts `MarketData.Api` in the
 same process, sharing the live DuckDB connection and event hub; the endpoints below are
-available on the Worker's Kestrel endpoints (default `127.0.0.1:5080` / `5081`).
+available on the Worker's Kestrel endpoint (default `127.0.0.1:5080`).
 The standalone `MarketData.Api` remains available for offline databases and archive-only
 queries, but must not open the same live DuckDB file as the Worker.
 
 `MarketData.Api` provides:
 
 - `/api/schema`
-- `/api/stream` server-sent events with optional instrument and event-kind filters
-- `/hub/marketdata` SignalR hub; the server-to-client `Stream` method supports
-  the same instrument and event-kind filters
+- `/hub/marketdata` SignalR hub over WebSocket with JSON batches; the
+  server-to-client `Stream` method supports instrument, event-kind, and
+  `Latest`/`Raw` mode filters
 - `/api/bars` DuckDB-backed minute or derived history
 - `/api/archive/bars` verified Parquet archive history
 - `/openapi/v1.json`
-- gRPC `MarketDataFeed.StreamEvents` and `Schema` on `http://127.0.0.1:5081`
 
-When `ApiKey:Enabled=true`, the schema, history, SSE, SignalR, and gRPC endpoints
-require an API key. Keys are stored as SHA-256 hashes and carry either
-`marketdata.read` or `marketdata.stream` scope. Generate a key and configuration
-snippet with `tools/security/new-apikey.ps1`. See
+Real-time push is SignalR only; there is no SSE or gRPC market-data endpoint.
+When `ApiKey:Enabled=true`, the schema, history, and SignalR endpoints require an API
+key. Keys are stored as SHA-256 hashes and carry either `marketdata.read` or
+`marketdata.stream` scope. Generate a key and configuration snippet with
+`tools/security/new-apikey.ps1`. See
 [docs/api/signalr-authentication.md](docs/api/signalr-authentication.md) for
-configuration, client samples, scopes, and security guidance. The default
+configuration, batch DTOs, client samples, scopes, and security guidance. The default
 `Enabled=false` keeps local development anonymous; production must enable it.
 
-The public Protobuf definition is
-[market_data.proto](/C:/Works/Github/Lean/MarketData/src/MarketData.Api/Protos/market_data.proto).
 The neutral console example in
 [NeutralConsumer](/C:/Works/Github/Lean/MarketData/examples/NeutralConsumer)
-uses only HTTP/SSE and JSON, and can be run without referencing MarketData or LEAN
+uses only HTTP and SignalR JSON, and can be run without referencing MarketData or LEAN
 assemblies.
 
 Run the focused CTP catalog, session, and pipeline tests with:

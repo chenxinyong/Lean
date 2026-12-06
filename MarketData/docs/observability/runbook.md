@@ -8,8 +8,7 @@
 | 健康检查（业务就绪） | `GET http://127.0.0.1:5080/health` |
 | Prometheus 指标 | `GET http://127.0.0.1:5080/metrics` |
 | 行情查询 API | `GET http://127.0.0.1:5080/api/bars` |
-| 实时事件流（SSE） | `GET http://127.0.0.1:5080/api/stream` |
-| 实时事件流（SignalR） | `/hub/marketdata`，服务端流 `Stream` |
+| 实时事件流（SignalR/WebSocket） | `/hub/marketdata`，服务端流 `Stream` |
 | 行情日志 | `logs/marketdata/marketdata-yyyyMMdd.log` |
 | 系统警告 | `logs/system/system-yyyyMMdd.log` |
 | 系统错误 | `logs/system/system-error-yyyyMMdd.log` |
@@ -189,9 +188,8 @@ Invoke-RestMethod http://127.0.0.1:5080/health
 (Invoke-RestMethod http://127.0.0.1:5080/metrics) |
   Select-String "marketdata_(worker_healthy|in_session|last_tick_age|ticks_received_total|shards_)"
 # ApiKey:Enabled=true 时先设置 $env:MARKETDATA_API_KEY
-curl.exe -N --max-time 5 `
-  -H "X-API-Key: $env:MARKETDATA_API_KEY" `
-  http://127.0.0.1:5080/api/stream
+dotnet run --project MarketData\examples\NeutralConsumer -- `
+  http://127.0.0.1:5080 42
 Get-Content "$temp\logs\marketdata\marketdata-*.log" -Tail 100
 ```
 
@@ -203,7 +201,7 @@ Get-Content "$temp\logs\marketdata\marketdata-*.log" -Tail 100
 - `marketdata_in_session=1`（交易时段内）。
 - `marketdata_last_tick_age` 为较小值或持续下降。
 - `marketdata_ticks_received_total` 持续增长。
-- `/api/stream` 能看到 `event: Trade` / `event: Quote` / `event: InstrumentState`。
+- SignalR 客户端能收到 `MarketPushBatch`（首个批次 `IsSnapshot=true`，之后为增量）。
 - `marketdata_raw_dropped_total`、`marketdata_bars_dropped_total` 不增长。
 - 日志没有 `[错误]`/`[严重]`；`拒绝行情快照` 不持续增长。
 

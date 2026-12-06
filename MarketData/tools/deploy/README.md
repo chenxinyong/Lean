@@ -1,10 +1,10 @@
 # MarketData Worker Windows Deployment
 
-The Worker hosts the market-data API in the same process. It exposes the HTTP
-endpoints on `127.0.0.1:5080` and gRPC on `127.0.0.1:5081` by default, using the
-`Kestrel` section of `appsettings.json`. The API shares the Worker's DuckDB
-connection and live event hub, so `/api/bars` and `/api/stream` work while the
-collector is running.
+The Worker hosts the market-data API in the same process. It exposes HTTP and
+SignalR/WebSocket endpoints on `127.0.0.1:5080` by default, using the `Kestrel`
+section of `appsettings.json`. The API shares the Worker's DuckDB connection and
+live event hub, so `/api/bars` and `/hub/marketdata` work while the collector is
+running. SSE and gRPC market-data endpoints are no longer part of the runtime.
 
 Do not start the standalone `MarketData.Api` against the same live DuckDB file.
 DuckDB allows only one read-write process per database; the standalone API is
@@ -71,7 +71,9 @@ Async sink 写入，不阻塞 CTP 回调线程。
   `marketdata_raw_queue_capacity`、`marketdata_bars_queue_capacity`、
   `marketdata_last_tick_age`、`marketdata_worker_healthy`、`marketdata_in_session`、
   `marketdata_shards_expected`、`marketdata_shards_connected`、
-  `marketdata_checkpoint`，以及 ASP.NET Core / HttpClient / .NET Runtime 指标。
+  `marketdata_checkpoint`、`marketdata_push_connections`、
+  `marketdata_push_batches_total`、`marketdata_push_ticks_total`、
+  `marketdata_push_dropped_total`，以及 ASP.NET Core / HttpClient / .NET Runtime 指标。
 - 配置 `Observability:OtlpEndpoint` 后，指标和链路通过 gRPC OTLP 导出到
   OpenTelemetry Collector；为空时只使用 Prometheus。
 
@@ -115,8 +117,8 @@ Do not put CTP credentials in `appsettings.json` or this repository.
 
 ## API Key 认证
 
-`ApiKey:Enabled` 默认是 `false`，只适合本机开发。生产环境对外提供 API、SSE、
-SignalR 或 gRPC 时必须启用：
+`ApiKey:Enabled` 默认是 `false`，只适合本机开发。生产环境对外提供 API 或
+SignalR 时必须启用：
 
 1. 在发布目录运行密钥生成脚本：
 
@@ -151,8 +153,8 @@ SignalR 或 gRPC 时必须启用：
 3. 重启 `MarketDataWorker` 生效。
 
 `marketdata.read` 允许 `/api/schema`、`/api/bars`、`/api/archive/bars`；
-`marketdata.stream` 允许 `/api/stream`、`/hub/marketdata` 和 gRPC。配置多个
-Key 可以滚动轮换；删除条目后重启即吊销。
+`marketdata.stream` 允许 `/hub/marketdata` 的 SignalR 批量流。配置多个 Key
+可以滚动轮换；删除条目后重启即吊销。
 
 浏览器 SignalR WebSocket 会把 Key 放在 `access_token` 查询字符串，生产环境
 必须启用 HTTPS，并避免反向代理记录完整查询字符串。`/live`、`/health`、

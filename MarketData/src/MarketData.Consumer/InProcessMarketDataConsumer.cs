@@ -27,7 +27,7 @@ public sealed class InProcessMarketDataConsumer : IMarketDataConsumer
             1,
             Enum.GetNames<MarketEventKind>(),
             Enum.GetNames<BarResolution>(),
-            ["json", "sse", "signalr", "grpc", "parquet"]));
+            ["json", "websocket", "signalr", "parquet"]));
 
     public async IAsyncEnumerable<MarketDataEnvelope> StreamAsync(
         InstrumentId? instrument,

@@ -29,7 +29,7 @@ public sealed class MarketDataApiFactory : WebApplicationFactory<Program>
                 1,
                 Enum.GetNames<MarketEventKind>(),
                 Enum.GetNames<BarResolution>(),
-                ["json", "sse", "grpc", "parquet"]));
+                ["json", "websocket", "signalr", "parquet"]));
 
         public async IAsyncEnumerable<MarketDataEnvelope> StreamAsync(
             InstrumentId? instrument,

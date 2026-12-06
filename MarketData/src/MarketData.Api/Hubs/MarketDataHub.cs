@@ -1,5 +1,5 @@
 using System.Runtime.CompilerServices;
-using MarketData.Abstractions;
+using MarketData.Api.Push;
 using MarketData.Api.Security;
 using MarketData.Consumer;
 using Microsoft.AspNetCore.Authorization;
@@ -8,43 +8,45 @@ using Microsoft.AspNetCore.SignalR;
 namespace MarketData.Api.Hubs;
 
 /// <summary>
-/// SignalR 服务端到客户端流。客户端使用 connection.stream 订阅，
-/// 支持按 instrumentId 和事件类型过滤。
+/// SignalR 行情批量流。每个连接输出 MarketPushBatch，由 MarketPushService
+/// 统一完成快照合并、最新值合并和慢客户端隔离。
 /// </summary>
 [Authorize(Policy = ApiKeyPolicies.Stream)]
 public sealed class MarketDataHub : Hub
 {
-    private readonly IMarketDataConsumer _consumer;
-    private readonly ILogger<MarketDataHub> _logger;
+    private readonly MarketPushService _pushService;
 
-    public MarketDataHub(
-        IMarketDataConsumer consumer,
-        ILogger<MarketDataHub> logger)
+    public MarketDataHub(MarketPushService pushService)
     {
-        _consumer = consumer ?? throw new ArgumentNullException(nameof(consumer));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _pushService = pushService ??
+            throw new ArgumentNullException(nameof(pushService));
     }
 
-    public async IAsyncEnumerable<MarketDataEnvelope> Stream(
-        int? instrumentId,
-        MarketEventKind? kind,
+    public async IAsyncEnumerable<MarketPushBatch> Stream(
+        MarketSubscription subscription,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        _logger.LogInformation(
-            "SignalR 行情流订阅：instrumentId={InstrumentId}，kind={Kind}。",
-            instrumentId,
-            kind);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             Context.ConnectionAborted);
-        await foreach (var marketEvent in _consumer.StreamAsync(
-            instrumentId.HasValue
-                ? new InstrumentId(instrumentId.Value)
-                : null,
-            kind,
-            linked.Token))
+
+        MarketPushStream stream;
+        try
         {
-            yield return marketEvent;
+            stream = _pushService.Subscribe(subscription, linked.Token);
+        }
+        catch (Exception exception)
+            when (exception is ArgumentException or InvalidOperationException)
+        {
+            throw new HubException(exception.Message);
+        }
+
+        await using (stream)
+        {
+            await foreach (var batch in stream.WithCancellation(linked.Token))
+            {
+                yield return batch;
+            }
         }
     }
 }

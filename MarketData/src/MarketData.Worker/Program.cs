@@ -85,7 +85,8 @@ builder.Services.AddSingleton(provider =>
     var options = provider
         .GetRequiredService<IOptions<WorkerOptions>>()
         .Value;
-    return new MarketEventHub(options.RawQueueCapacity);
+    // 外部推送只订阅一次，10,000 条容量足够；内部 Raw/K 线使用各自的队列。
+    return new MarketEventHub(10_000);
 });
 builder.Services.AddSingleton(provider =>
 {

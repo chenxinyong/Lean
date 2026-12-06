@@ -44,35 +44,16 @@ public sealed class ApiKeyAuthTests
         client.DefaultRequestHeaders.Add("X-API-Key", ReadOnlyKey);
 
         var schema = await client.GetAsync("/api/schema");
-        var stream = await client.GetAsync(
-            "/api/stream?instrumentId=42&kind=Quote");
+        var negotiate = await client.PostAsync(
+            "/hub/marketdata/negotiate?negotiateVersion=1",
+            content: null);
 
         Assert.Multiple(() =>
         {
             Assert.That(schema.StatusCode, Is.EqualTo(HttpStatusCode.OK));
             Assert.That(
-                stream.StatusCode,
+                negotiate.StatusCode,
                 Is.EqualTo(HttpStatusCode.Forbidden));
-        });
-    }
-
-    [Test]
-    public async Task FullKeyCanStreamServerSentEvents()
-    {
-        using var factory = new ApiKeyApiFactory();
-        using var client = factory.CreateClient();
-        client.DefaultRequestHeaders.Add("X-API-Key", FullKey);
-
-        using var response = await client.GetAsync(
-            "/api/stream?instrumentId=42&kind=Quote",
-            HttpCompletionOption.ResponseHeadersRead);
-        var body = await response.Content.ReadAsStringAsync();
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
-            Assert.That(body, Does.Contain("event: Quote"));
-            Assert.That(body, Does.Contain("data:"));
         });
     }
 
@@ -97,6 +78,8 @@ public sealed class ApiKeyAuthTests
                     options.HttpMessageHandlerFactory =
                         _ => factory.Server.CreateHandler();
                     options.Headers.Add("X-API-Key", FullKey);
+                    // WebApplicationFactory 的 TestServer 不监听真实端口，
+                    // WebSocket 传输需要真实网络；测试使用 LongPolling 验证同一 Hub。
                     options.Transports = HttpTransportType.LongPolling;
                 })
             .AddJsonProtocol(options =>
@@ -107,19 +90,27 @@ public sealed class ApiKeyAuthTests
 
         using var cancellation = new CancellationTokenSource(
             TimeSpan.FromSeconds(10));
-        var events = new List<MarketDataEnvelope>();
-        await foreach (var marketEvent in connection.StreamAsync<MarketDataEnvelope>(
+        var ticks = new List<MarketTickDto>();
+        var subscription = new MarketSubscription(
+            [42],
+            MarketEventKind.Quote,
+            MarketPushMode.Latest);
+        await foreach (var batch in connection.StreamAsync<MarketPushBatch>(
             "Stream",
-            (int?)42,
-            (MarketEventKind?)MarketEventKind.Quote,
+            subscription,
             cancellation.Token))
         {
-            events.Add(marketEvent);
+            ticks.AddRange(batch.Ticks);
             break;
         }
 
-        Assert.That(events, Has.Count.EqualTo(1));
-        Assert.That(events[0].Header.Kind, Is.EqualTo(MarketEventKind.Quote));
+        Assert.That(ticks, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            Assert.That(ticks[0].InstrumentId, Is.EqualTo(42));
+            Assert.That(ticks[0].BidPrice1, Is.EqualTo(99m));
+            Assert.That(ticks[0].AskPrice1, Is.EqualTo(101m));
+        });
     }
 
     private static string Hash(string value) =>
@@ -144,7 +135,8 @@ public sealed class ApiKeyAuthTests
                         ["ApiKey:Keys:0:Scopes:1"] = "marketdata.stream",
                         ["ApiKey:Keys:1:Name"] = "read",
                         ["ApiKey:Keys:1:Hash"] = Hash(ReadOnlyKey),
-                        ["ApiKey:Keys:1:Scopes:0"] = "marketdata.read"
+                        ["ApiKey:Keys:1:Scopes:0"] = "marketdata.read",
+                        ["MarketPush:Transports"] = "LongPolling"
                     });
             });
             builder.ConfigureServices(services =>
@@ -166,7 +158,7 @@ public sealed class ApiKeyAuthTests
                 1,
                 Enum.GetNames<MarketEventKind>(),
                 Enum.GetNames<BarResolution>(),
-                ["json", "sse", "signalr", "grpc", "parquet"]));
+                ["json", "websocket", "signalr", "parquet"]));
 
         public async IAsyncEnumerable<MarketDataEnvelope> StreamAsync(
             InstrumentId? instrument,

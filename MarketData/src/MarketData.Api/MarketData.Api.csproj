@@ -7,18 +7,11 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.0" />
     <PackageReference Include="Microsoft.OpenApi" Version="2.7.5" />
-    <PackageReference Include="Grpc.AspNetCore" Version="2.85.0" />
-    <PackageReference Include="Grpc.Tools" Version="2.86.0">
-      <PrivateAssets>all</PrivateAssets>
-    </PackageReference>
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\MarketData.Consumer\MarketData.Consumer.csproj" />
     <ProjectReference Include="..\MarketData.Archive.Parquet\MarketData.Archive.Parquet.csproj" />
     <ProjectReference Include="..\MarketData.Observability\MarketData.Observability.csproj" />
     <ProjectReference Include="..\MarketData.Persistence.DuckDB\MarketData.Persistence.DuckDB.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <Protobuf Include="Protos\market_data.proto" GrpcServices="Server" />
   </ItemGroup>
 </Project>

@@ -1,5 +1,3 @@
-using System.Text.Json;
-using MarketData.Abstractions;
 using MarketData.Api.Security;
 using MarketData.Consumer;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -79,63 +77,6 @@ public static class MarketDataEndpoints
             .Produces<MarketBarListResponse>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status400BadRequest)
             .RequireAuthorization(ApiKeyPolicies.Read);
-
-        app.MapGet(
-                "/api/stream",
-                async (
-                    HttpContext httpContext,
-                    IMarketDataConsumer consumer,
-                    int? instrumentId,
-                    string? kind,
-                    CancellationToken cancellationToken) =>
-                {
-                    MarketEventKind? parsedKind = null;
-                    if (kind is not null)
-                    {
-                        if (!Enum.TryParse(
-                            kind,
-                            ignoreCase: true,
-                            out MarketEventKind parsed))
-                        {
-                            return Results.BadRequest($"不支持的事件类型“{kind}”。");
-                        }
-
-                        parsedKind = parsed;
-                    }
-
-                    httpContext.Response.Headers.ContentType = "text/event-stream";
-                    httpContext.Response.Headers.CacheControl = "no-cache";
-                    await httpContext.Response.StartAsync(cancellationToken);
-                    await foreach (var marketEvent in consumer.StreamAsync(
-                        instrumentId.HasValue ? new InstrumentId(instrumentId.Value) : null,
-                        parsedKind,
-                        cancellationToken))
-                    {
-                        var json = JsonSerializer.Serialize(
-                            marketEvent,
-                            httpContext.RequestServices
-                                .GetRequiredService<
-                                    Microsoft.Extensions.Options.IOptions<
-                                        Microsoft.AspNetCore.Http.Json.JsonOptions>>()
-                                .Value
-                                .SerializerOptions);
-                        await httpContext.Response.WriteAsync(
-                            $"id: {marketEvent.Header.Sequence}\n" +
-                            $"event: {marketEvent.Header.Kind}\n" +
-                            $"data: {json}\n\n",
-                            cancellationToken);
-                        await httpContext.Response.Body.FlushAsync(cancellationToken);
-                    }
-
-                    return Results.Empty;
-                })
-            .WithName("StreamMarketEvents")
-            .WithSummary("Stream neutral market events")
-            .WithDescription(
-                "Streams server-sent events filtered by optional instrument id and kind.")
-            .Produces(StatusCodes.Status200OK)
-            .Produces(StatusCodes.Status400BadRequest)
-            .RequireAuthorization(ApiKeyPolicies.Stream);
 
         return app;
     }
