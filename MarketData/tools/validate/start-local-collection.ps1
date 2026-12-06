@@ -134,11 +134,11 @@ else {
 }
 Write-Host "Logs: $logDirectory"
 Write-Host ""
+$collector = Join-Path $PSScriptRoot "collect-marketdata-evidence.ps1"
 Write-Host "In another terminal, collect evidence with:"
 Write-Host (
-    "  .\tools\validate\collect-marketdata-evidence.ps1 " +
-    "-DurationMinutes 150 -IntervalSeconds 30 " +
-    "-OutputDirectory $evidenceDirectory")
+    "  & `"$collector`" -DurationMinutes 150 -IntervalSeconds 30 " +
+    "-OutputDirectory `"$evidenceDirectory`"")
 Write-Host ""
 Write-Host "Press Ctrl+C to stop the Worker."
 Write-Host ""
