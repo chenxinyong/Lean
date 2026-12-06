@@ -52,13 +52,15 @@ public readonly record struct MarketDataEnvelope
         State = state;
     }
 
-    public MarketEventHeader Header { get; }
+    // init 访问器用于 System.Text.Json 反序列化（SignalR 客户端）；
+    // 服务端仍通过带校验的构造函数创建事件，保证事件类型一致。
+    public MarketEventHeader Header { get; init; }
 
-    public TradeEvent? Trade { get; }
+    public TradeEvent? Trade { get; init; }
 
-    public QuoteEvent? Quote { get; }
+    public QuoteEvent? Quote { get; init; }
 
-    public DepthEvent? Depth { get; }
+    public DepthEvent? Depth { get; init; }
 
-    public InstrumentStateEvent? State { get; }
+    public InstrumentStateEvent? State { get; init; }
 }

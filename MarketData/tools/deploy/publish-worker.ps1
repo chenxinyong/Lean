@@ -29,4 +29,10 @@ Copy-Item (Join-Path $PSScriptRoot "watchdog.ps1") $destination -Force
 Copy-Item (Join-Path $PSScriptRoot "install-watchdog.ps1") $destination -Force
 Copy-Item (Join-Path $PSScriptRoot "verify-single-node.ps1") $destination -Force
 Copy-Item (Join-Path $PSScriptRoot "README.md") $destination -Force
+$securityDestination = Join-Path $destination "tools\security"
+New-Item -ItemType Directory -Force -Path $securityDestination | Out-Null
+Copy-Item `
+    (Join-Path $PSScriptRoot "..\security\new-apikey.ps1") `
+    $securityDestination `
+    -Force
 Write-Host "Worker published to $destination"

@@ -8,7 +8,8 @@
 | 健康检查（业务就绪） | `GET http://127.0.0.1:5080/health` |
 | Prometheus 指标 | `GET http://127.0.0.1:5080/metrics` |
 | 行情查询 API | `GET http://127.0.0.1:5080/api/bars` |
-| 实时事件流 | `GET http://127.0.0.1:5080/api/stream` |
+| 实时事件流（SSE） | `GET http://127.0.0.1:5080/api/stream` |
+| 实时事件流（SignalR） | `/hub/marketdata`，服务端流 `Stream` |
 | 行情日志 | `logs/marketdata/marketdata-yyyyMMdd.log` |
 | 系统警告 | `logs/system/system-yyyyMMdd.log` |
 | 系统错误 | `logs/system/system-error-yyyyMMdd.log` |
@@ -187,7 +188,10 @@ dotnet run --project MarketData\src\MarketData.Worker `
 Invoke-RestMethod http://127.0.0.1:5080/health
 (Invoke-RestMethod http://127.0.0.1:5080/metrics) |
   Select-String "marketdata_(worker_healthy|in_session|last_tick_age|ticks_received_total|shards_)"
-curl.exe -N --max-time 5 http://127.0.0.1:5080/api/stream
+# ApiKey:Enabled=true 时先设置 $env:MARKETDATA_API_KEY
+curl.exe -N --max-time 5 `
+  -H "X-API-Key: $env:MARKETDATA_API_KEY" `
+  http://127.0.0.1:5080/api/stream
 Get-Content "$temp\logs\marketdata\marketdata-*.log" -Tail 100
 ```
 

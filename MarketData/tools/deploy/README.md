@@ -113,6 +113,54 @@ SIMNOW_AUTH_CODE
 
 Do not put CTP credentials in `appsettings.json` or this repository.
 
+## API Key 认证
+
+`ApiKey:Enabled` 默认是 `false`，只适合本机开发。生产环境对外提供 API、SSE、
+SignalR 或 gRPC 时必须启用：
+
+1. 在发布目录运行密钥生成脚本：
+
+   ```powershell
+   .\tools\security\new-apikey.ps1 -Name "quant-reader" -Scope read
+   ```
+
+   明文 Key 只显示一次，保存到密码管理器；脚本输出的 `Hash` 写入
+   `appsettings.json`。
+
+2. 配置 `publish\worker\appsettings.json`：
+
+   ```json
+   "ApiKey": {
+     "Enabled": true,
+     "HeaderName": "X-API-Key",
+     "Keys": [
+       {
+         "Name": "quant-reader",
+         "Hash": "sha256:...",
+         "Scopes": [ "marketdata.read" ]
+       },
+       {
+         "Name": "live-trader",
+         "Hash": "sha256:...",
+         "Scopes": [ "marketdata.read", "marketdata.stream" ]
+       }
+     ]
+   }
+   ```
+
+3. 重启 `MarketDataWorker` 生效。
+
+`marketdata.read` 允许 `/api/schema`、`/api/bars`、`/api/archive/bars`；
+`marketdata.stream` 允许 `/api/stream`、`/hub/marketdata` 和 gRPC。配置多个
+Key 可以滚动轮换；删除条目后重启即吊销。
+
+浏览器 SignalR WebSocket 会把 Key 放在 `access_token` 查询字符串，生产环境
+必须启用 HTTPS，并避免反向代理记录完整查询字符串。`/live`、`/health`、
+`/metrics` 保持匿名且默认只监听 `127.0.0.1`，对外暴露时应在代理层限制来源。
+
+完整配置、客户端示例和安全说明见
+[docs/api/signalr-authentication.md](../../docs/api/signalr-authentication.md)。
+
 ## Install
 
 Run PowerShell as Administrator from the published directory:

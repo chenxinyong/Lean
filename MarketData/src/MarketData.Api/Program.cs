@@ -37,7 +37,7 @@ builder.Services.AddSingleton<ParquetArchive>(provider =>
         .Value;
     return new ParquetArchive(options.ArchivePath);
 });
-builder.Services.AddMarketDataApi();
+builder.Services.AddMarketDataApi(builder.Configuration);
 builder.Services.AddMarketDataObservability(
     builder.Configuration,
     "MarketData.Api");

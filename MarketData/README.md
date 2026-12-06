@@ -338,10 +338,20 @@ queries, but must not open the same live DuckDB file as the Worker.
 
 - `/api/schema`
 - `/api/stream` server-sent events with optional instrument and event-kind filters
+- `/hub/marketdata` SignalR hub; the server-to-client `Stream` method supports
+  the same instrument and event-kind filters
 - `/api/bars` DuckDB-backed minute or derived history
 - `/api/archive/bars` verified Parquet archive history
 - `/openapi/v1.json`
 - gRPC `MarketDataFeed.StreamEvents` and `Schema` on `http://127.0.0.1:5081`
+
+When `ApiKey:Enabled=true`, the schema, history, SSE, SignalR, and gRPC endpoints
+require an API key. Keys are stored as SHA-256 hashes and carry either
+`marketdata.read` or `marketdata.stream` scope. Generate a key and configuration
+snippet with `tools/security/new-apikey.ps1`. See
+[docs/api/signalr-authentication.md](docs/api/signalr-authentication.md) for
+configuration, client samples, scopes, and security guidance. The default
+`Enabled=false` keeps local development anonymous; production must enable it.
 
 The public Protobuf definition is
 [market_data.proto](/C:/Works/Github/Lean/MarketData/src/MarketData.Api/Protos/market_data.proto).

@@ -97,7 +97,7 @@ builder.Services.AddSingleton(provider =>
             AppContext.BaseDirectory,
             options.ArchivePath));
 });
-builder.Services.AddMarketDataApi();
+builder.Services.AddMarketDataApi(builder.Configuration);
 builder.Services.AddMarketDataObservability(
     builder.Configuration,
     "MarketData.Worker");

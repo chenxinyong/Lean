@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MarketData.Abstractions;
+using MarketData.Api.Security;
 using MarketData.Consumer;
 using Microsoft.AspNetCore.Http.HttpResults;
 
@@ -27,7 +28,8 @@ public static class MarketDataEndpoints
             .WithSummary("Get market-data schema metadata")
             .WithDescription(
                 "Returns supported event kinds, resolutions, schema versions, and transports.")
-            .Produces<SchemaResponse>(StatusCodes.Status200OK);
+            .Produces<SchemaResponse>(StatusCodes.Status200OK)
+            .RequireAuthorization(ApiKeyPolicies.Read);
 
         app.MapGet(
                 "/api/bars",
@@ -52,7 +54,8 @@ public static class MarketDataEndpoints
             .WithDescription(
                 "Reads one-minute or derived bars for a half-open [start, end) range.")
             .Produces<MarketBarListResponse>(StatusCodes.Status200OK)
-            .Produces(StatusCodes.Status400BadRequest);
+            .Produces(StatusCodes.Status400BadRequest)
+            .RequireAuthorization(ApiKeyPolicies.Read);
 
         app.MapGet(
                 "/api/archive/bars",
@@ -74,7 +77,8 @@ public static class MarketDataEndpoints
             .WithDescription(
                 "Locates a verified archive partition by trading day, instrument, and resolution.")
             .Produces<MarketBarListResponse>(StatusCodes.Status200OK)
-            .Produces(StatusCodes.Status400BadRequest);
+            .Produces(StatusCodes.Status400BadRequest)
+            .RequireAuthorization(ApiKeyPolicies.Read);
 
         app.MapGet(
                 "/api/stream",
@@ -130,7 +134,8 @@ public static class MarketDataEndpoints
             .WithDescription(
                 "Streams server-sent events filtered by optional instrument id and kind.")
             .Produces(StatusCodes.Status200OK)
-            .Produces(StatusCodes.Status400BadRequest);
+            .Produces(StatusCodes.Status400BadRequest)
+            .RequireAuthorization(ApiKeyPolicies.Stream);
 
         return app;
     }

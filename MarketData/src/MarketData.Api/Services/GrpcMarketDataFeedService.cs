@@ -1,10 +1,13 @@
 using Grpc.Core;
 using MarketData.Abstractions;
 using MarketData.Api.Grpc;
+using MarketData.Api.Security;
 using MarketData.Consumer;
+using Microsoft.AspNetCore.Authorization;
 
 namespace MarketData.Api;
 
+[Authorize(Policy = ApiKeyPolicies.Stream)]
 public sealed class GrpcMarketDataFeedService : MarketDataFeed.MarketDataFeedBase
 {
     private readonly IMarketDataConsumer _consumer;
