@@ -35,4 +35,35 @@ Copy-Item `
     (Join-Path $PSScriptRoot "..\security\new-apikey.ps1") `
     $securityDestination `
     -Force
+$validateDestination = Join-Path $destination "tools\validate"
+New-Item -ItemType Directory -Force -Path $validateDestination | Out-Null
+Copy-Item `
+    (Join-Path $PSScriptRoot "..\validate\start-local-collection.ps1") `
+    $validateDestination `
+    -Force
+Copy-Item `
+    (Join-Path $PSScriptRoot "..\validate\collect-marketdata-evidence.ps1") `
+    $validateDestination `
+    -Force
+Copy-Item `
+    (Join-Path $PSScriptRoot "..\validate\check-marketdata.py") `
+    $validateDestination `
+    -Force
+$commit = "unknown"
+try {
+    $commit = (& git -C $repositoryRoot rev-parse --short HEAD)
+}
+catch {
+}
+$versionText = @"
+MarketData Worker
+Commit: $commit
+Built: $(Get-Date -Format "yyyy-MM-dd HH:mm:ss zzz")
+Runtime: .NET 10 / win-x64
+Push: SignalR over WebSocket, JSON batches
+"@
+Set-Content `
+    -Path (Join-Path $destination "VERSION.txt") `
+    -Value $versionText `
+    -Encoding UTF8
 Write-Host "Worker published to $destination"

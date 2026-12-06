@@ -1,0 +1,153 @@
+<#
+.SYNOPSIS
+Starts a local MarketData Worker for a validation data-collection session.
+
+.DESCRIPTION
+Reads CTP credentials from SIMNOW_* environment variables, creates a dedicated
+validation directory, and starts the published Worker in the foreground.
+It never writes credentials to disk or prints their values.
+
+.EXAMPLE
+.\start-local-collection.ps1 `
+  -WorkerDirectory C:\Works\Github\Lean\publish\worker-20261207 `
+  -OutputRoot C:\MarketData\validation\20261207 `
+  -Contracts rb2701,au2602
+#>
+param(
+    [Parameter(Mandatory = $false)]
+    [string]$WorkerDirectory = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$OutputRoot = "C:\MarketData\validation\20261207",
+
+    [Parameter(Mandatory = $false)]
+    [string[]]$Contracts = @("rb2701", "au2602"),
+
+    [Parameter(Mandatory = $false)]
+    [switch]$AutoDiscover,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$AllowExistingDatabase
+)
+
+$ErrorActionPreference = "Stop"
+
+$repoRoot = [System.IO.Path]::GetFullPath(
+    (Join-Path $PSScriptRoot "..\..\.."))
+if ([string]::IsNullOrWhiteSpace($WorkerDirectory)) {
+    $WorkerDirectory = Join-Path $repoRoot "publish\worker"
+}
+$WorkerDirectory = [System.IO.Path]::GetFullPath($WorkerDirectory)
+$workerExe = Join-Path $WorkerDirectory "MarketData.Worker.exe"
+if (-not (Test-Path $workerExe)) {
+    throw "Worker executable not found: $workerExe"
+}
+
+$calendarPath = Join-Path $repoRoot "MarketData\data\calendars"
+if (-not (Test-Path $calendarPath)) {
+    throw "Trading calendar not found: $calendarPath"
+}
+
+$OutputRoot = [System.IO.Path]::GetFullPath($OutputRoot)
+$dataDirectory = Join-Path $OutputRoot "data"
+$healthDirectory = Join-Path $OutputRoot "health"
+$archiveDirectory = Join-Path $OutputRoot "archive"
+$qualityDirectory = Join-Path $OutputRoot "quality"
+$logDirectory = Join-Path $OutputRoot "logs"
+$evidenceDirectory = Join-Path $OutputRoot "evidence"
+foreach ($directory in @(
+    $dataDirectory,
+    $healthDirectory,
+    $archiveDirectory,
+    $qualityDirectory,
+    $logDirectory,
+    $evidenceDirectory
+)) {
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+}
+
+$requiredEnvironment = @(
+    "SIMNOW_BROKER_ID",
+    "SIMNOW_USER_ID",
+    "SIMNOW_PASSWORD",
+    "SIMNOW_MD_FRONT",
+    "SIMNOW_TD_FRONT"
+)
+$missing = @()
+foreach ($name in $requiredEnvironment) {
+    if ([string]::IsNullOrWhiteSpace(
+        [Environment]::GetEnvironmentVariable($name))) {
+        $missing += $name
+    }
+}
+if ($missing.Count -gt 0) {
+    throw "Missing environment variables: $($missing -join ', ')"
+}
+
+$listener = Get-NetTCPConnection `
+    -LocalPort 5080 `
+    -State Listen `
+    -ErrorAction SilentlyContinue
+if ($null -ne $listener) {
+    throw "Port 5080 is already in use. Stop the existing Worker first."
+}
+
+$databasePath = Join-Path $dataDirectory "market.duckdb"
+if ((Test-Path $databasePath) -and -not $AllowExistingDatabase) {
+    throw "Database already exists: $databasePath. Use a new OutputRoot or -AllowExistingDatabase."
+}
+
+if (-not $AutoDiscover -and $Contracts.Count -eq 0) {
+    throw "Specify at least one contract or use -AutoDiscover."
+}
+
+$arguments = @(
+    "--MarketData:DatabasePath=$databasePath",
+    "--MarketData:HealthPath=$(Join-Path $healthDirectory 'worker.json')",
+    "--MarketData:ArchivePath=$archiveDirectory",
+    "--MarketData:QualityReportPath=$qualityDirectory",
+    "--MarketData:UniverseRegistryPath=$(Join-Path $dataDirectory 'universe.json')",
+    "--MarketData:TradingCalendarPath=$calendarPath",
+    "--MarketData:HealthIntervalSeconds=5",
+    "--MarketData:ArchiveSchedule=23:59",
+    "--Serilog:Path=$logDirectory"
+)
+
+if ($AutoDiscover) {
+    $arguments += "--MarketData:AutoDiscover=true"
+}
+else {
+    $arguments += "--MarketData:AutoDiscover=false"
+    for ($index = 0; $index -lt $Contracts.Count; $index++) {
+        $arguments += "--MarketData:Instruments:$index=$($Contracts[$index])"
+    }
+}
+
+Write-Host "Worker: $workerExe"
+Write-Host "Output: $OutputRoot"
+Write-Host "Database: $databasePath"
+if ($AutoDiscover) {
+    Write-Host "Contracts: AutoDiscover"
+}
+else {
+    Write-Host "Contracts: $($Contracts -join ', ')"
+}
+Write-Host "Logs: $logDirectory"
+Write-Host ""
+Write-Host "In another terminal, collect evidence with:"
+Write-Host (
+    "  .\tools\validate\collect-marketdata-evidence.ps1 " +
+    "-DurationMinutes 150 -IntervalSeconds 30 " +
+    "-OutputDirectory $evidenceDirectory")
+Write-Host ""
+Write-Host "Press Ctrl+C to stop the Worker."
+Write-Host ""
+
+Push-Location $WorkerDirectory
+try {
+    & $workerExe @arguments
+    exit $LASTEXITCODE
+}
+finally {
+    Pop-Location
+}
