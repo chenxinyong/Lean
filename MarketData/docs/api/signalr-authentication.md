@@ -132,9 +132,7 @@ var connection = new HubConnectionBuilder()
 await connection.StartAsync();
 
 await foreach (var marketEvent in connection.StreamAsync<MarketDataEnvelope>(
-    "Stream",
-    instrumentId: 42,
-    kind: MarketEventKind.Quote))
+    "Stream", 42, MarketEventKind.Quote))
 {
     Console.WriteLine(
         $"{marketEvent.Header.Kind} " +
@@ -196,6 +194,7 @@ SSE 仍是单向流，不支持客户端消息；新客户端建议使用 Signal
 
 ```csharp
 using Grpc.Core;
+using Grpc.Net.Client;
 using MarketData.Api.Grpc;
 
 var channel = GrpcChannel.ForAddress("https://marketdata.example.com:5081");
