@@ -128,8 +128,13 @@ function Get-MetricValue {
 
 function Get-DeltaValue {
     param($First, $Last)
-    if ($null -eq $First -or $null -eq $Last) {
+    if ($null -eq $Last) {
         return 0.0
+    }
+    # The first sample may only expose process_start_time before counters exist.
+    # Treat a missing first counter as a zero baseline.
+    if ($null -eq $First) {
+        return [double]$Last
     }
     $delta = [double]$Last - [double]$First
     if ($delta -lt 0) {

@@ -32,6 +32,15 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# -File 方式调用时，PowerShell 会把 "rb2701,au2702" 作为单个字符串传入；
+# 在脚本内统一拆分，保证交互调用和编排调用行为一致。
+$Contracts = @(
+    $Contracts |
+        ForEach-Object { $_ -split ',' } |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_.Length -gt 0 }
+)
+
 $repoRoot = [System.IO.Path]::GetFullPath(
     (Join-Path $PSScriptRoot "..\..\.."))
 if ([string]::IsNullOrWhiteSpace($WorkerDirectory)) {
