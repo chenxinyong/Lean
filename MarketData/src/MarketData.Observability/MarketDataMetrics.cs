@@ -28,6 +28,8 @@ public sealed class MarketDataMetrics : IDisposable
     private int _instrumentsMissing;
     private long _maxEventLagMilliseconds;
     private long _barCoveragePpm;
+    private readonly long _processStartTimeUnixSeconds =
+        DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
     public MarketDataMetrics()
     {
@@ -166,6 +168,11 @@ public sealed class MarketDataMetrics : IDisposable
             () => Interlocked.Read(ref _barCoveragePpm) / 1_000_000d,
             null,
             "最近一次每日质量报告的分钟覆盖率（0-1）。");
+        _meter.CreateObservableGauge(
+            "marketdata.process.start_time",
+            () => _processStartTimeUnixSeconds,
+            "秒",
+            "Worker 进程启动时间（Unix 秒），用于识别进程重启。");
     }
 
     public Counter<long> TicksReceived { get; }

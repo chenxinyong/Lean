@@ -30,6 +30,45 @@ public static class MarketDataEndpoints
             .RequireAuthorization(ApiKeyPolicies.Read);
 
         app.MapGet(
+                "/api/instruments",
+                async Task<Ok<IReadOnlyList<MarketInstrumentResponse>>> (
+                    string? exchange,
+                    string? product,
+                    string? symbol,
+                    IMarketDataConsumer consumer,
+                    CancellationToken cancellationToken) =>
+                {
+                    var instruments = await consumer.GetInstrumentsAsync(
+                        exchange,
+                        product,
+                        symbol,
+                        cancellationToken);
+                    return TypedResults.Ok<IReadOnlyList<MarketInstrumentResponse>>(
+                        instruments
+                            .Select(instrument => new MarketInstrumentResponse(
+                                instrument.Id.Value,
+                                instrument.Market,
+                                instrument.Exchange,
+                                instrument.Product,
+                                instrument.Symbol,
+                                instrument.SecurityType.ToString(),
+                                instrument.Currency,
+                                instrument.Expiry,
+                                instrument.ActiveFrom,
+                                instrument.ActiveTo,
+                                instrument.UpdatedAt))
+                            .ToArray());
+                })
+            .WithName("GetInstruments")
+            .WithSummary("Query the instrument-id mapping")
+            .WithDescription(
+                "Returns instrument ids with exchange, product, contract symbol, " +
+                "expiry, and active range. Filter by exchange/product/symbol.")
+            .Produces<IReadOnlyList<MarketInstrumentResponse>>(
+                StatusCodes.Status200OK)
+            .RequireAuthorization(ApiKeyPolicies.Read);
+
+        app.MapGet(
                 "/api/bars",
                 async Task<Ok<MarketBarListResponse>> (
                     int instrumentId,

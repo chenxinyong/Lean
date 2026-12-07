@@ -127,6 +127,7 @@ dotnet run --project MarketData\src\MarketData.Worker `
   --MarketData:HealthPath=C:\MarketData\validation\20261207\health\worker.json `
   --MarketData:ArchivePath=C:\MarketData\validation\20261207\archive `
   --MarketData:QualityReportPath=C:\MarketData\validation\20261207\quality `
+  --MarketData:StopFilePath=C:\MarketData\validation\20261207\worker.stop `
   --MarketData:UniverseRegistryPath=C:\MarketData\validation\20261207\data\universe.json `
   --MarketData:TradingCalendarPath=C:\Works\Github\Lean\MarketData\data\calendars `
   --MarketData:Instruments:0=rb2701 `
@@ -143,6 +144,9 @@ Invoke-RestMethod http://127.0.0.1:5080/live
 Invoke-RestMethod http://127.0.0.1:5080/health
 (Invoke-WebRequest http://127.0.0.1:5080/metrics).Content |
   Select-String "marketdata_(ticks_received_total|ticks_rejected_total|reconnects_total|raw_dropped_total|bars_dropped_total|raw_queue_depth|bars_queue_depth|last_tick_age|worker_healthy|in_session|shards_)"
+
+# 合约映射（InstrumentId -> 交易所合约代码）
+Invoke-RestMethod "http://127.0.0.1:5080/api/instruments?exchange=SHFE&product=RB"
 ```
 
 日志应出现：
@@ -164,6 +168,21 @@ Invoke-RestMethod http://127.0.0.1:5080/health
   -OutputDirectory C:\MarketData\validation\20261207\evidence\morning
 ```
 
+如果采集器会运行到 Worker 收盘停止之后，增加
+`-AllowUnreachableAtEnd`，否则最后采样不可达会被判为 FAIL：
+
+```powershell
+.\MarketData\tools\validate\collect-marketdata-evidence.ps1 `
+  -BaseUrl http://127.0.0.1:5080 `
+  -DurationMinutes 330 `
+  -IntervalSeconds 30 `
+  -OutputDirectory C:\MarketData\validation\20261207\evidence\session `
+  -AllowUnreachableAtEnd
+```
+
+采集器现在会把进程重启识别为新 segment；汇总中的 Ticks/Rejected 等
+为各 segment 的累计值，不会因计数器归零出现负增量。
+
 每 30 分钟人工看一次：
 
 - `/health` 是否 200；
@@ -182,8 +201,16 @@ Invoke-RestMethod http://127.0.0.1:5080/health
 ### 3.5 15:00 收盘后
 
 1. 等待最后一批 Tick 落盘；
-2. `Ctrl+C` 优雅停止 Worker；
-3. 运行离线数据质量检查：
+2. 创建停止标记，让 Worker 排空队列后退出：
+
+```powershell
+Set-Content `
+  -Path C:\MarketData\validation\20261207\worker.stop `
+  -Value "stop $(Get-Date -Format o)"
+```
+
+3. 确认 Worker 进程已退出；若 90 秒内未退出，再强制结束；
+4. 运行离线数据质量检查：
 
 ```powershell
 python MarketData\tools\validate\check-marketdata.py `

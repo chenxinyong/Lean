@@ -107,7 +107,8 @@ $metricNames = @(
     "marketdata_push_connections",
     "marketdata_push_batches_total",
     "marketdata_push_ticks_total",
-    "marketdata_push_dropped_total"
+    "marketdata_push_dropped_total",
+    "marketdata_process_start_time"
 )
 $values = @{}
 foreach ($name in $metricNames) {

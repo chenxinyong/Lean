@@ -31,9 +31,25 @@ public sealed class MarketDataApiTests
         var openApi = await _client.GetStringAsync("/openapi/v1.json");
 
         Assert.That(schema!.CoreVersion, Is.EqualTo(1));
+        Assert.That(openApi, Does.Contain("/api/instruments"));
         Assert.That(openApi, Does.Contain("/api/bars"));
         Assert.That(openApi, Does.Contain("/api/archive/bars"));
         Assert.That(openApi, Does.Not.Contain("/api/stream"));
+    }
+
+    [Test]
+    public async Task ExposesInstrumentMapping()
+    {
+        var instruments =
+            await _client.GetFromJsonAsync<MarketInstrumentResponse[]>(
+                "/api/instruments?exchange=SHFE&product=RB");
+
+        Assert.That(instruments, Has.Length.EqualTo(1));
+        Assert.That(instruments![0].InstrumentId, Is.EqualTo(42));
+        Assert.That(instruments[0].Exchange, Is.EqualTo("SHFE"));
+        Assert.That(instruments[0].Product, Is.EqualTo("RB"));
+        Assert.That(instruments[0].Symbol, Is.EqualTo("rb2701"));
+        Assert.That(instruments[0].Expiry, Is.EqualTo(new DateOnly(2027, 1, 15)));
     }
 
     [Test]

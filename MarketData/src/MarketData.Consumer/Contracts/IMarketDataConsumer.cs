@@ -18,4 +18,10 @@ public interface IMarketDataConsumer
         DateTimeOffset start,
         DateTimeOffset end,
         CancellationToken cancellationToken);
+
+    ValueTask<IReadOnlyList<MarketInstrument>> GetInstrumentsAsync(
+        string? exchange,
+        string? product,
+        string? symbol,
+        CancellationToken cancellationToken);
 }

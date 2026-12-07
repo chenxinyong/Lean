@@ -8,6 +8,7 @@
 | 健康检查（业务就绪） | `GET http://127.0.0.1:5080/health` |
 | Prometheus 指标 | `GET http://127.0.0.1:5080/metrics` |
 | 行情查询 API | `GET http://127.0.0.1:5080/api/bars` |
+| 合约映射 API | `GET http://127.0.0.1:5080/api/instruments` |
 | 实时事件流（SignalR/WebSocket） | `/hub/marketdata`，服务端流 `Stream` |
 | 行情日志 | `logs/marketdata/marketdata-yyyyMMdd.log` |
 | 系统警告 | `logs/system/system-yyyyMMdd.log` |
@@ -15,8 +16,13 @@
 | 健康文件 | `health/worker.json` |
 
 日志头包含 `[Application/Module] event=... trace=... span=...`。关键事件
-EventId：3201-3206 连接/重连，3207 TD 登录失败，3301 拒单，
-3901-3905 严重错误。
+EventId：3201-3206 连接/重连，3207 TD 登录失败，3208 重连汇总，
+3209 停止标记，3301 拒单，3901-3905 严重错误。
+
+订阅计划在 Information 只输出一行汇总（合约数、分片数、分片分布），
+逐合约明细改为 Debug。重连完成时输出断线原因、耗时、合约数和累计次数。
+从 2026-12-08 起 `/metrics` 增加 `marketdata_process_start_time`，
+采集器用它识别 Worker 重启并开启新的证据分段。
 
 ## 2. 告警处置
 
@@ -176,9 +182,22 @@ dotnet run --project MarketData\src\MarketData.Worker `
   --MarketData:DatabasePath="$temp\market.duckdb" `
   --MarketData:HealthPath="$temp\health.json" `
   --MarketData:ArchivePath="$temp\archive" `
+  --MarketData:StopFilePath="$temp\worker.stop" `
   --Serilog:Path="$temp\logs" `
   --MarketData:HealthIntervalSeconds=2 `
   --MarketData:ArchiveSchedule=23:59
+```
+
+优雅停止时创建停止标记，Worker 会先排空 Raw/分钟线队列再退出：
+
+```powershell
+Set-Content -Path "$temp\worker.stop" -Value "stop"
+```
+
+查询合约映射：
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:5080/api/instruments?exchange=SHFE&product=RB"
 ```
 
 验证：

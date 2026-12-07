@@ -67,6 +67,65 @@ public sealed class DuckDbRawMarketDataStoreTests
     }
 
     [Test]
+    public async Task UpsertsAndReadsInstrumentMapping()
+    {
+        var path = Path.Combine(_directory, "instruments.duckdb");
+        await using var store = new DuckDbRawMarketDataStore(path);
+        var key = new InstrumentKey(
+            "CN",
+            "SHFE",
+            "RB",
+            "rb2701",
+            SecurityType.Future,
+            "CNY",
+            new DateOnly(2027, 1, 15));
+        var definition = new InstrumentDefinition(
+            new InstrumentId(1001),
+            key,
+            1m,
+            10m,
+            1,
+            null,
+            null,
+            []);
+
+        await store.UpsertInstrumentsAsync(
+            [definition],
+            CancellationToken.None);
+        await store.UpsertInstrumentsAsync(
+            [definition with { ActiveFrom = new DateTimeOffset(
+                2026, 1, 1, 0, 0, 0, TimeSpan.Zero) }],
+            CancellationToken.None);
+
+        var all = await store.ReadInstrumentsAsync(
+            null,
+            null,
+            null,
+            CancellationToken.None);
+        var filtered = await store.ReadInstrumentsAsync(
+            "shfe",
+            "rb",
+            "RB2701",
+            CancellationToken.None);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(all, Has.Count.EqualTo(1));
+            Assert.That(all[0].Id, Is.EqualTo(new InstrumentId(1001)));
+            Assert.That(all[0].Exchange, Is.EqualTo("SHFE"));
+            Assert.That(all[0].Product, Is.EqualTo("RB"));
+            Assert.That(all[0].Symbol, Is.EqualTo("rb2701"));
+            Assert.That(all[0].SecurityType, Is.EqualTo(SecurityType.Future));
+            Assert.That(all[0].Expiry, Is.EqualTo(new DateOnly(2027, 1, 15)));
+            Assert.That(all[0].ActiveFrom, Is.Not.Null);
+            Assert.That(filtered, Has.Count.EqualTo(1));
+            Assert.That(
+                filtered[0].Id,
+                Is.EqualTo(new InstrumentId(1001)));
+        });
+    }
+
+    [Test]
     public async Task ReopenRetainsCheckpointAndEvents()
     {
         var path = Path.Combine(_directory, "recover.duckdb");

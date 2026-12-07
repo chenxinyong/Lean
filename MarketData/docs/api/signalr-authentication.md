@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | SignalR `/hub/marketdata` | Tick 实时推送，WebSocket + JSON | 当前唯一实时推送通道 |
 | 进程内 `IMarketDataConsumer` / `MarketEventHub` | Worker 内部 Raw、K 线、推送服务 | 不跨网络 |
-| HTTP REST | `/api/schema`、`/api/bars`、`/api/archive/bars` | 历史与元数据查询，不属于推送 |
+| HTTP REST | `/api/schema`、`/api/instruments`、`/api/bars`、`/api/archive/bars` | 历史、合约映射与元数据查询，不属于推送 |
 
 服务端默认只允许 WebSocket 传输（`MarketPush:Transports=WebSockets`）。测试环境使用
 `WebApplicationFactory` 的 TestServer，可临时改为 LongPolling，仅用于测试。
@@ -90,7 +90,7 @@ public sealed record MarketTickDto(
 
 | Scope | 允许访问 |
 | --- | --- |
-| `marketdata.read` | `/api/schema`、`/api/bars`、`/api/archive/bars` |
+| `marketdata.read` | `/api/schema`、`/api/instruments`、`/api/bars`、`/api/archive/bars` |
 | `marketdata.stream` | `/hub/marketdata`（SignalR 批量流） |
 
 建议查询程序只发 `marketdata.read`，实时客户端只发 `marketdata.stream`。
@@ -237,6 +237,11 @@ const subscription = connection
 ```powershell
 curl.exe -H "X-API-Key: $env:MARKETDATA_API_KEY" `
   "http://127.0.0.1:5080/api/bars?instrumentId=42&resolution=Minute&start=2026-12-03T00:00:00Z&end=2026-12-04T00:00:00Z"
+
+# 合约映射：用 API 返回的 instrumentId 再查询 K 线
+Invoke-RestMethod `
+  -Uri "http://127.0.0.1:5080/api/instruments?exchange=SHFE&product=RB" `
+  -Headers @{ "X-API-Key" = $env:MARKETDATA_API_KEY }
 ```
 
 ## 5. 批量、快照与背压

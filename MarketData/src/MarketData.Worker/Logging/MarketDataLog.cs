@@ -74,6 +74,27 @@ internal static partial class MarketDataLog
         string reason);
 
     [LoggerMessage(
+        EventId = 3208,
+        Level = LogLevel.Information,
+        Message = "分片 {Shard} 重连完成（累计 {Reconnects} 次）：原因={Reason}，" +
+            "合约={Contracts}，断线 {OutageSeconds} 秒。")]
+    public static partial void ShardReconnectCompleted(
+        ILogger logger,
+        int shard,
+        int reconnects,
+        string reason,
+        int contracts,
+        double outageSeconds);
+
+    [LoggerMessage(
+        EventId = 3209,
+        Level = LogLevel.Information,
+        Message = "检测到停止标记 {StopFile}，开始优雅停止。")]
+    public static partial void StopRequested(
+        ILogger logger,
+        string stopFile);
+
+    [LoggerMessage(
         EventId = 3301,
         Level = LogLevel.Warning,
         Message = "分片 {Shard} 拒绝行情快照（累计 {Count} 条）：{Reason}")]

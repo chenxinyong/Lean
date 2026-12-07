@@ -57,6 +57,27 @@ public sealed class MarketDataApiFactory : WebApplicationFactory<Program>
             DateTimeOffset end,
             CancellationToken cancellationToken) =>
             ValueTask.FromResult<IReadOnlyList<MarketBar>>([]);
+
+        public ValueTask<IReadOnlyList<MarketInstrument>> GetInstrumentsAsync(
+            string? exchange,
+            string? product,
+            string? symbol,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult<IReadOnlyList<MarketInstrument>>(
+            [
+                new MarketInstrument(
+                    new InstrumentId(42),
+                    "CN",
+                    exchange ?? "SHFE",
+                    product ?? "RB",
+                    symbol ?? "rb2701",
+                    SecurityType.Future,
+                    "CNY",
+                    new DateOnly(2027, 1, 15),
+                    null,
+                    null,
+                    DateTimeOffset.UtcNow)
+            ]);
     }
 
     private sealed class FakeArchiveService : IMarketDataArchiveService

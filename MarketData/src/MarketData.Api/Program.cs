@@ -30,6 +30,8 @@ builder.Services.AddSingleton<IMinuteBarStore>(provider =>
     provider.GetRequiredService<DuckDbRawMarketDataStore>());
 builder.Services.AddSingleton<IDerivedBarStore>(provider =>
     provider.GetRequiredService<DuckDbRawMarketDataStore>());
+builder.Services.AddSingleton<IInstrumentStore>(provider =>
+    provider.GetRequiredService<DuckDbRawMarketDataStore>());
 builder.Services.AddSingleton<ParquetArchive>(provider =>
 {
     var options = provider

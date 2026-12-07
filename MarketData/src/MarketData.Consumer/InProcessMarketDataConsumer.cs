@@ -9,15 +9,19 @@ public sealed class InProcessMarketDataConsumer : IMarketDataConsumer
     private readonly MarketEventHub _hub;
     private readonly IMinuteBarStore _minuteStore;
     private readonly IDerivedBarStore _derivedStore;
+    private readonly IInstrumentStore _instrumentStore;
 
     public InProcessMarketDataConsumer(
         MarketEventHub hub,
         IMinuteBarStore minuteStore,
-        IDerivedBarStore derivedStore)
+        IDerivedBarStore derivedStore,
+        IInstrumentStore instrumentStore)
     {
         _hub = hub ?? throw new ArgumentNullException(nameof(hub));
         _minuteStore = minuteStore ?? throw new ArgumentNullException(nameof(minuteStore));
         _derivedStore = derivedStore ?? throw new ArgumentNullException(nameof(derivedStore));
+        _instrumentStore = instrumentStore ??
+            throw new ArgumentNullException(nameof(instrumentStore));
     }
 
     public ValueTask<MarketDataSchemaInfo> GetSchemaAsync(
@@ -73,4 +77,15 @@ public sealed class InProcessMarketDataConsumer : IMarketDataConsumer
 
         return result;
     }
+
+    public ValueTask<IReadOnlyList<MarketInstrument>> GetInstrumentsAsync(
+        string? exchange,
+        string? product,
+        string? symbol,
+        CancellationToken cancellationToken) =>
+        _instrumentStore.ReadInstrumentsAsync(
+            exchange,
+            product,
+            symbol,
+            cancellationToken);
 }

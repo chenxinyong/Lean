@@ -59,6 +59,11 @@ public sealed class WorkerOptions
 
     public string QualityReportPath { get; set; } = "quality";
 
+    /// <summary>
+    /// 优雅停止标记文件。外部脚本创建该文件后，Worker 完成队列排空再退出。
+    /// </summary>
+    public string StopFilePath { get; set; } = "data/worker.stop";
+
     public string TradingCalendarPath { get; set; } = "data/calendars";
 
     public int MdShards { get; set; } = 1;

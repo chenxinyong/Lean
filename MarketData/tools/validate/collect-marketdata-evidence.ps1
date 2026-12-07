@@ -5,13 +5,20 @@ Collects health and metrics evidence from a running MarketData Worker.
 .DESCRIPTION
 The Worker must already be running. This script does not start, stop, or
 reconfigure it. It polls /health and /metrics, stores raw metric snapshots,
-appends JSONL samples, and writes a Markdown summary when it finishes.
+appends JSONL samples, detects Worker restarts from process start time or
+counter resets, and writes a Markdown summary when it finishes.
 
 Exit codes: 0 PASS, 2 WARN, 1 FAIL.
 
 .EXAMPLE
 .\collect-marketdata-evidence.ps1 -DurationMinutes 150 -IntervalSeconds 30 `
   -OutputDirectory C:\MarketData\validation\20261207\evidence\morning
+
+.EXAMPLE
+# Use when the Worker is intentionally stopped at the end of the session.
+.\collect-marketdata-evidence.ps1 -DurationMinutes 150 -IntervalSeconds 30 `
+  -OutputDirectory C:\MarketData\validation\20261207\evidence\session `
+  -AllowUnreachableAtEnd
 #>
 param(
     [Parameter(Mandatory = $false)]
@@ -27,7 +34,10 @@ param(
     [int]$IntervalSeconds = 30,
 
     [Parameter(Mandatory = $false)]
-    [string]$OutputDirectory = ""
+    [string]$OutputDirectory = "",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$AllowUnreachableAtEnd
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,6 +62,10 @@ New-Item -ItemType Directory -Path $metricsDirectory -Force | Out-Null
 $samplesPath = Join-Path $OutputDirectory "samples.jsonl"
 $summaryPath = Join-Path $OutputDirectory "summary.md"
 $samples = New-Object System.Collections.Generic.List[object]
+$segments = New-Object System.Collections.Generic.List[object]
+$segmentStart = $null
+$segmentPrevious = $null
+$segmentSamples = 0
 $startedAt = Get-Date
 $duration = if ($DurationSeconds -gt 0) {
     [TimeSpan]::FromSeconds($DurationSeconds)
@@ -79,7 +93,8 @@ $metricNames = @(
     "marketdata_push_connections",
     "marketdata_push_batches_total",
     "marketdata_push_ticks_total",
-    "marketdata_push_dropped_total"
+    "marketdata_push_dropped_total",
+    "marketdata_process_start_time"
 )
 
 function Get-MetricValue {
@@ -111,9 +126,55 @@ function Get-MetricValue {
     return $null
 }
 
+function Get-DeltaValue {
+    param($First, $Last)
+    if ($null -eq $First -or $null -eq $Last) {
+        return 0.0
+    }
+    $delta = [double]$Last - [double]$First
+    if ($delta -lt 0) {
+        return 0.0
+    }
+    return $delta
+}
+
+function Close-Segment {
+    param($Start, $End, [int]$Count)
+    if ($null -eq $Start -or $null -eq $End) {
+        return $null
+    }
+
+    $segment = [pscustomobject]@{
+        Start = $Start.Time
+        End = $End.Time
+        Samples = $Count
+        Ticks = Get-DeltaValue $Start.Ticks $End.Ticks
+        Rejected = Get-DeltaValue $Start.Rejected $End.Rejected
+        Reconnects = Get-DeltaValue $Start.Reconnects $End.Reconnects
+        RawDropped = Get-DeltaValue $Start.RawDropped $End.RawDropped
+        BarsDropped = Get-DeltaValue $Start.BarsDropped $End.BarsDropped
+        PushDropped = Get-DeltaValue $Start.PushDropped $End.PushDropped
+    }
+    $segments.Add($segment)
+    return $segment
+}
+
+function Get-SegmentSum {
+    param([string]$Name)
+    $sum = 0.0
+    foreach ($segment in $segments) {
+        $sum += [double]$segment.$Name
+    }
+    return $sum
+}
+
 function Write-Summary {
-    $first = if ($samples.Count -gt 0) { $samples[0] } else { $null }
-    $last = if ($samples.Count -gt 0) { $samples[$samples.Count - 1] } else { $null }
+    $last = if ($samples.Count -gt 0) {
+        $samples[$samples.Count - 1]
+    }
+    else {
+        $null
+    }
     $healthy = @($samples | Where-Object { $_.HealthCode -eq 200 }).Count
     $uptime = if ($samples.Count -gt 0) {
         [Math]::Round(100.0 * $healthy / $samples.Count, 1)
@@ -122,55 +183,61 @@ function Write-Summary {
         0
     }
 
-    function Get-Delta {
-        param($Name)
-        if ($null -eq $first -or $null -eq $last) {
-            return $null
-        }
-        $a = $first.$Name
-        $b = $last.$Name
-        if ($null -eq $a -or $null -eq $b) {
-            return $null
-        }
-        return $b - $a
+    $totalTicks = Get-SegmentSum "Ticks"
+    $totalRejected = Get-SegmentSum "Rejected"
+    $totalReconnects = Get-SegmentSum "Reconnects"
+    $totalRawDropped = Get-SegmentSum "RawDropped"
+    $totalBarsDropped = Get-SegmentSum "BarsDropped"
+    $totalPushDropped = Get-SegmentSum "PushDropped"
+    $restartCount = if ($segments.Count -gt 0) {
+        $segments.Count - 1
     }
-
-    $ticksDelta = Get-Delta "Ticks"
-    $rejectedDelta = Get-Delta "Rejected"
-    $reconnectsDelta = Get-Delta "Reconnects"
-    $rawDroppedDelta = Get-Delta "RawDropped"
-    $barsDroppedDelta = Get-Delta "BarsDropped"
-    $pushDroppedDelta = Get-Delta "PushDropped"
+    else {
+        0
+    }
 
     $result = "PASS"
     if ($samples.Count -eq 0 -or $healthy -eq 0) {
         $result = "FAIL"
     }
-    elseif ($null -eq $ticksDelta -or $ticksDelta -le 0) {
+    elseif ($totalTicks -le 0) {
         $result = "WARN_NO_TICKS"
     }
-    elseif (($null -ne $reconnectsDelta -and $reconnectsDelta -gt 0) -or
-            ($null -ne $rejectedDelta -and $rejectedDelta -gt 0) -or
-            ($null -ne $rawDroppedDelta -and $rawDroppedDelta -gt 0) -or
-            ($null -ne $barsDroppedDelta -and $barsDroppedDelta -gt 0) -or
-            ($null -ne $pushDroppedDelta -and $pushDroppedDelta -gt 0)) {
+    elseif ($totalRejected -gt 0 -or
+            $totalRawDropped -gt 0 -or
+            $totalBarsDropped -gt 0 -or
+            $totalPushDropped -gt 0) {
         $result = "WARN"
     }
+    elseif ($null -eq $last -or $last.HealthCode -ne 200) {
+        if ($AllowUnreachableAtEnd) {
+            $result = "PASS_EXPECTED_STOP"
+        }
+        else {
+            $result = "FAIL_UNREACHABLE"
+        }
+    }
 
-    $rows = New-Object System.Collections.Generic.List[string]
-    foreach ($name in @(
-        "Ticks",
-        "Rejected",
-        "Reconnects",
-        "RawDropped",
-        "BarsDropped",
-        "PushBatches",
-        "PushDropped"
-    )) {
-        $a = if ($null -eq $first) { "" } else { $first.$name }
-        $b = if ($null -eq $last) { "" } else { $last.$name }
-        $delta = Get-Delta $name
-        $rows.Add("| $name | $a | $b | $delta |")
+    $segmentRows = New-Object System.Collections.Generic.List[string]
+    $segmentIndex = 1
+    foreach ($segment in $segments) {
+        $segmentRows.Add((
+            "| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} | {8} | {9} |" -f
+            $segmentIndex,
+            $segment.Start,
+            $segment.End,
+            $segment.Samples,
+            $segment.Ticks,
+            $segment.Rejected,
+            $segment.Reconnects,
+            $segment.RawDropped,
+            $segment.BarsDropped,
+            $segment.PushDropped))
+        $segmentIndex++
+    }
+
+    if ($segmentRows.Count -eq 0) {
+        $segmentRows.Add("| - | - | - | - | - | - | - | - | - | - |")
     }
 
     $summary = @"
@@ -182,18 +249,34 @@ function Write-Summary {
 - Samples: $($samples.Count)
 - Healthy samples: $healthy
 - Health uptime: $uptime%
+- Segments: $($segments.Count)
+- Restarts detected: $restartCount
+- Total ticks: $totalTicks
 - Result: $result
 
-## Metrics
+## Totals
 
-| Metric | First | Last | Delta |
-| --- | ---: | ---: | ---: |
-$($rows -join "`n")
+| Metric | Delta |
+| --- | ---: |
+| Ticks | $totalTicks |
+| Rejected | $totalRejected |
+| Reconnects | $totalReconnects |
+| RawDropped | $totalRawDropped |
+| BarsDropped | $totalBarsDropped |
+| PushDropped | $totalPushDropped |
+
+## Segments
+
+| # | Start | End | Samples | Ticks | Rejected | Reconnects | RawDropped | BarsDropped | PushDropped |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+$($segmentRows -join "`n")
 
 ## Notes
 
 - PASS requires healthy samples, increasing ticks, and no rejected/dropped deltas.
 - WARN_NO_TICKS is expected outside trading sessions or before the first tick.
+- A new segment starts when process start time changes or a cumulative counter decreases.
+- With -AllowUnreachableAtEnd, a healthy session that ends while the Worker is stopped yields PASS_EXPECTED_STOP.
 - Raw metric snapshots are under the metrics/ directory.
 - JSONL samples are in samples.jsonl.
 "@
@@ -201,6 +284,7 @@ $($rows -join "`n")
     Set-Content -Path $summaryPath -Value $summary -Encoding UTF8
     Write-Host "Evidence summary: $summaryPath"
     Write-Host "Result: $result"
+    return $result
 }
 
 try {
@@ -273,6 +357,72 @@ try {
             PushBatches = $values["marketdata_push_batches_total"]
             PushTicks = $values["marketdata_push_ticks_total"]
             PushDropped = $values["marketdata_push_dropped_total"]
+            ProcessStartTime = $values["marketdata_process_start_time"]
+        }
+
+        $hasMetrics = $false
+        foreach ($name in @(
+            "Ticks",
+            "Rejected",
+            "Reconnects",
+            "RawWritten",
+            "BarsWritten",
+            "RawDropped",
+            "BarsDropped",
+            "PushDropped",
+            "ProcessStartTime"
+        )) {
+            if ($null -ne $sample.$name) {
+                $hasMetrics = $true
+                break
+            }
+        }
+
+        if ($hasMetrics) {
+            $restarted = $false
+            if ($null -ne $segmentPrevious) {
+                if ($null -ne $segmentPrevious.ProcessStartTime -and
+                    $null -ne $sample.ProcessStartTime -and
+                    $segmentPrevious.ProcessStartTime -ne
+                        $sample.ProcessStartTime) {
+                    $restarted = $true
+                }
+                foreach ($name in @(
+                    "Ticks",
+                    "Rejected",
+                    "Reconnects",
+                    "RawWritten",
+                    "BarsWritten",
+                    "RawDropped",
+                    "BarsDropped",
+                    "PushDropped"
+                )) {
+                    $previousValue = $segmentPrevious.$name
+                    $currentValue = $sample.$name
+                    if ($null -ne $previousValue -and
+                        $null -ne $currentValue -and
+                        $currentValue -lt $previousValue) {
+                        $restarted = $true
+                        break
+                    }
+                }
+            }
+
+            if ($restarted -and $null -ne $segmentStart) {
+                Close-Segment $segmentStart $segmentPrevious $segmentSamples |
+                    Out-Null
+                $segmentStart = $null
+                $segmentSamples = 0
+            }
+            if ($null -eq $segmentStart) {
+                $segmentStart = $sample
+                $segmentSamples = 0
+            }
+            $segmentSamples++
+            $segmentPrevious = $sample
+            if ($restarted) {
+                Write-Host "Detected Worker restart; starting a new evidence segment."
+            }
         }
 
         $samples.Add($sample)
@@ -303,26 +453,15 @@ try {
     }
 }
 finally {
-    Write-Summary
-    $first = if ($samples.Count -gt 0) { $samples[0] } else { $null }
-    $last = if ($samples.Count -gt 0) { $samples[$samples.Count - 1] } else { $null }
-    if ($null -eq $last -or $last.HealthCode -ne 200) {
-        exit 1
+    if ($null -ne $segmentStart -and $null -ne $segmentPrevious) {
+        Close-Segment $segmentStart $segmentPrevious $segmentSamples | Out-Null
     }
-    if ($null -eq $first -or $null -eq $last -or
-        $null -eq $first.Ticks -or $null -eq $last.Ticks -or
-        $last.Ticks -le $first.Ticks) {
+    $finalResult = Write-Summary
+    if ($finalResult -eq "PASS" -or $finalResult -eq "PASS_EXPECTED_STOP") {
+        exit 0
+    }
+    if ($finalResult -eq "WARN" -or $finalResult -eq "WARN_NO_TICKS") {
         exit 2
     }
-    if (($null -ne $last.Rejected -and $null -ne $first.Rejected -and
-         $last.Rejected -gt $first.Rejected) -or
-        ($null -ne $last.RawDropped -and $null -ne $first.RawDropped -and
-         $last.RawDropped -gt $first.RawDropped) -or
-        ($null -ne $last.BarsDropped -and $null -ne $first.BarsDropped -and
-         $last.BarsDropped -gt $first.BarsDropped) -or
-        ($null -ne $last.PushDropped -and $null -ne $first.PushDropped -and
-         $last.PushDropped -gt $first.PushDropped)) {
-        exit 2
-    }
-    exit 0
+    exit 1
 }

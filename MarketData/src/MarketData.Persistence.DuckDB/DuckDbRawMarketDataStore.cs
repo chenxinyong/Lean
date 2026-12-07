@@ -10,7 +10,8 @@ namespace MarketData.Persistence.DuckDB;
 public sealed class DuckDbRawMarketDataStore :
     IRawMarketDataStore,
     IMinuteBarStore,
-    IDerivedBarStore
+    IDerivedBarStore,
+    IInstrumentStore
 {
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -71,6 +72,19 @@ public sealed class DuckDbRawMarketDataStore :
                 CREATE TABLE IF NOT EXISTS market_checkpoints (
                     checkpoint_name VARCHAR PRIMARY KEY,
                     event_sequence BIGINT NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS market_instruments (
+                    instrument_id BIGINT PRIMARY KEY,
+                    market VARCHAR NOT NULL,
+                    exchange VARCHAR NOT NULL,
+                    product VARCHAR NOT NULL,
+                    symbol VARCHAR NOT NULL,
+                    security_type VARCHAR NOT NULL,
+                    currency VARCHAR NOT NULL,
+                    expiry VARCHAR,
+                    active_from TIMESTAMPTZ,
+                    active_to TIMESTAMPTZ,
                     updated_at TIMESTAMPTZ NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS market_bars_1m (
@@ -241,6 +255,166 @@ public sealed class DuckDbRawMarketDataStore :
         try
         {
             return _lastCheckpointSequence;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async ValueTask UpsertInstrumentsAsync(
+        IReadOnlyCollection<InstrumentDefinition> instruments,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(instruments);
+        if (instruments.Count == 0)
+        {
+            return;
+        }
+
+        await EnsureOpenAsync(cancellationToken);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var updatedAt = DateTime.UtcNow;
+            await using var transaction = _connection!.BeginTransaction();
+            foreach (var instrument in instruments
+                .GroupBy(item => item.Id)
+                .Select(group => group.Last()))
+            {
+                await using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText =
+                    """
+                    INSERT OR REPLACE INTO market_instruments
+                        (instrument_id, market, exchange, product, symbol,
+                         security_type, currency, expiry, active_from, active_to,
+                         updated_at)
+                    VALUES
+                        ($instrument, $market, $exchange, $product, $symbol,
+                         $security_type, $currency, $expiry, $active_from,
+                         $active_to, $updated_at);
+                    """;
+                var key = instrument.Key;
+                command.Parameters.Add(
+                    new DuckDBParameter("instrument", instrument.Id.Value));
+                command.Parameters.Add(
+                    new DuckDBParameter("market", key.Market));
+                command.Parameters.Add(
+                    new DuckDBParameter("exchange", key.Exchange));
+                command.Parameters.Add(
+                    new DuckDBParameter("product", key.Product));
+                command.Parameters.Add(
+                    new DuckDBParameter("symbol", key.Symbol));
+                command.Parameters.Add(
+                    new DuckDBParameter(
+                        "security_type",
+                        key.SecurityType.ToString()));
+                command.Parameters.Add(
+                    new DuckDBParameter("currency", key.Currency));
+                command.Parameters.Add(
+                    new DuckDBParameter(
+                        "expiry",
+                        key.Expiry?.ToString("yyyyMMdd") ?? (object)DBNull.Value));
+                command.Parameters.Add(
+                    new DuckDBParameter(
+                        "active_from",
+                        instrument.ActiveFrom?.UtcDateTime ?? (object)DBNull.Value));
+                command.Parameters.Add(
+                    new DuckDBParameter(
+                        "active_to",
+                        instrument.ActiveTo?.UtcDateTime ?? (object)DBNull.Value));
+                command.Parameters.Add(
+                    new DuckDBParameter("updated_at", updatedAt));
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async ValueTask<IReadOnlyList<MarketInstrument>> ReadInstrumentsAsync(
+        string? exchange,
+        string? product,
+        string? symbol,
+        CancellationToken cancellationToken)
+    {
+        await EnsureOpenAsync(cancellationToken);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var command = _connection!.CreateCommand();
+            var clauses = new List<string>();
+            if (!string.IsNullOrWhiteSpace(exchange))
+            {
+                clauses.Add("upper(exchange) = $exchange");
+                command.Parameters.Add(
+                    new DuckDBParameter(
+                        "exchange",
+                        exchange.Trim().ToUpperInvariant()));
+            }
+
+            if (!string.IsNullOrWhiteSpace(product))
+            {
+                clauses.Add("upper(product) = $product");
+                command.Parameters.Add(
+                    new DuckDBParameter(
+                        "product",
+                        product.Trim().ToUpperInvariant()));
+            }
+
+            if (!string.IsNullOrWhiteSpace(symbol))
+            {
+                clauses.Add("upper(symbol) = $symbol");
+                command.Parameters.Add(
+                    new DuckDBParameter(
+                        "symbol",
+                        symbol.Trim().ToUpperInvariant()));
+            }
+
+            command.CommandText =
+                """
+                SELECT instrument_id, market, exchange, product, symbol,
+                       security_type, currency, expiry, active_from, active_to,
+                       updated_at
+                FROM market_instruments
+                """ +
+                (clauses.Count == 0
+                    ? string.Empty
+                    : " WHERE " + string.Join(" AND ", clauses)) +
+                """
+                 ORDER BY exchange, product, symbol;
+                """;
+            var result = new List<MarketInstrument>();
+            await using var reader =
+                await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var securityType = Enum.TryParse<SecurityType>(
+                    reader.GetString(5),
+                    ignoreCase: true,
+                    out var parsedSecurityType)
+                    ? parsedSecurityType
+                    : SecurityType.Future;
+                result.Add(new MarketInstrument(
+                    new InstrumentId(checked((int)reader.GetInt64(0))),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    reader.GetString(3),
+                    reader.GetString(4),
+                    securityType,
+                    reader.GetString(6),
+                    ReadDateOnly(reader, 7),
+                    ReadTimestamp(reader, 8),
+                    ReadTimestamp(reader, 9),
+                    ReadTimestamp(reader, 10) ?? DateTimeOffset.MinValue));
+            }
+
+            return result;
         }
         finally
         {
@@ -559,6 +733,27 @@ public sealed class DuckDbRawMarketDataStore :
         {
             await OpenAsync(cancellationToken);
         }
+    }
+
+    private static DateOnly? ReadDateOnly(DbDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal)
+            ? null
+            : DateOnly.ParseExact(
+                reader.GetString(ordinal),
+                "yyyyMMdd",
+                CultureInfo.InvariantCulture);
+
+    private static DateTimeOffset? ReadTimestamp(
+        DbDataReader reader,
+        int ordinal)
+    {
+        if (reader.IsDBNull(ordinal))
+        {
+            return null;
+        }
+
+        return new DateTimeOffset(
+            DateTime.SpecifyKind(reader.GetDateTime(ordinal), DateTimeKind.Utc));
     }
 
     private async ValueTask ExecuteNonQueryAsync(

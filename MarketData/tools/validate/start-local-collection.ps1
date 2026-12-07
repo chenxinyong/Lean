@@ -99,6 +99,10 @@ if ($null -ne $listener) {
     throw "Port 5080 is already in use. Stop the existing Worker first."
 }
 
+$pidPath = Join-Path $OutputRoot "worker.pid"
+$stopPath = Join-Path $OutputRoot "worker.stop"
+Remove-Item $stopPath -Force -ErrorAction SilentlyContinue
+
 $databasePath = Join-Path $dataDirectory "market.duckdb"
 if ((Test-Path $databasePath) -and -not $AllowExistingDatabase) {
     throw "Database already exists: $databasePath. Use a new OutputRoot or -AllowExistingDatabase."
@@ -113,6 +117,7 @@ $arguments = @(
     "--MarketData:HealthPath=$(Join-Path $healthDirectory 'worker.json')",
     "--MarketData:ArchivePath=$archiveDirectory",
     "--MarketData:QualityReportPath=$qualityDirectory",
+    "--MarketData:StopFilePath=$stopPath",
     "--MarketData:UniverseRegistryPath=$(Join-Path $dataDirectory 'universe.json')",
     "--MarketData:TradingCalendarPath=$calendarPath",
     "--MarketData:HealthIntervalSeconds=5",
@@ -140,6 +145,8 @@ else {
     Write-Host "Contracts: $($Contracts -join ', ')"
 }
 Write-Host "Logs: $logDirectory"
+Write-Host "PID file: $pidPath"
+Write-Host "Stop file: $stopPath"
 Write-Host ""
 $collector = Join-Path $PSScriptRoot "collect-marketdata-evidence.ps1"
 Write-Host "In another terminal, collect evidence with:"
@@ -147,14 +154,48 @@ Write-Host (
     "  & `"$collector`" -DurationMinutes 150 -IntervalSeconds 30 " +
     "-OutputDirectory `"$evidenceDirectory`"")
 Write-Host ""
-Write-Host "Press Ctrl+C to stop the Worker."
+Write-Host (
+    "To stop gracefully, create the stop file: " +
+    "Set-Content -Path `"$stopPath`" -Value 'stop'")
 Write-Host ""
 
+$argumentList = $arguments | ForEach-Object {
+    if ($_ -match '\s') {
+        '"{0}"' -f $_
+    }
+    else {
+        $_
+    }
+}
+
+$worker = $null
 Push-Location $WorkerDirectory
 try {
-    & $workerExe @arguments
-    exit $LASTEXITCODE
+    $worker = Start-Process `
+        -FilePath $workerExe `
+        -ArgumentList $argumentList `
+        -WorkingDirectory $WorkerDirectory `
+        -NoNewWindow `
+        -PassThru
+    Set-Content -Path $pidPath -Value $worker.Id -Encoding ASCII
+    try {
+        $worker.WaitForExit()
+        exit $worker.ExitCode
+    }
+    finally {
+        Remove-Item $pidPath -Force -ErrorAction SilentlyContinue
+    }
 }
 finally {
+    if ($null -ne $worker -and -not $worker.HasExited) {
+        Set-Content `
+            -Path $stopPath `
+            -Value "stop on script exit $(Get-Date -Format o)" `
+            -Encoding UTF8
+        $worker.WaitForExit(30000) | Out-Null
+        if (-not $worker.HasExited) {
+            Stop-Process -Id $worker.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
     Pop-Location
 }

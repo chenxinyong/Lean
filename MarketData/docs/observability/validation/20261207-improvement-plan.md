@@ -6,8 +6,15 @@
   - `C:\MarketData\validation\20261207\quality-report.md`
 - 当前生产建议：继续使用 2 合约或活跃合约子集，暂不启用 852 全市场自动订阅。
 - 目标：下一轮全市场测试达到 30 分钟无重连、分钟线队列不增长、日线可解释。
-- 实施状态（2026-12-07）：P0-1/P0-2/P0-3 代码和单元测试已完成；
-  全量测试 162 通过；8 分片、852 合约的实盘稳定性验证待下一交易日执行。
+- 实施状态（2026-12-07）：P0-1/P0-2/P0-3 和 P1-1～P1-5 已完成；
+  全量测试 169 通过；8 分片、852 合约的实盘稳定性验证待下一交易日执行。
+- P1 验证记录：
+  - Release 构建 0 警告 / 0 错误；
+  - 169 项测试通过（架构 5、归档 4、API 12、DuckDB 16、CTP/Worker 132）；
+  - 采集器用本地模拟服务验证了重启分段（2 个 segment、识别 1 次重启）
+    和 `-AllowUnreachableAtEnd` 的 `PASS_EXPECTED_STOP`；
+  - `market_instruments` 写入/过滤查询和 `/api/instruments` 已有自动化测试；
+  - 优雅停止与 8 分片全市场实盘验证仍需下一交易时段确认。
 
 ## 1. 问题清单
 
@@ -211,12 +218,20 @@
 5. 8 分片、852 合约、30 分钟稳定性测试；
 6. 发布 `v0.2.0-rc.3`。
 
-### Phase 2：P1 可观测性与易用性
+### Phase 2：P1 可观测性与易用性（已完成）
 
-1. 日志降噪和重连汇总；
-2. `market_instruments`/`/api/instruments`；
-3. 采集器重启感知与收盘报告修正；
-4. 优雅停止。
+1. 日志降噪和重连汇总：
+   - 订阅计划 Information 只保留一行汇总，逐合约明细改为 Debug；
+   - 重连完成输出原因、断线耗时、合约数和累计次数（EventId 3208）。
+2. `market_instruments`/`/api/instruments`：
+   - Worker 启动和宇宙刷新时写入合约映射；
+   - `GET /api/instruments?exchange=&product=&symbol=` 查询。
+3. 采集器重启感知与收盘报告修正：
+   - 通过 `marketdata_process_start_time` 或累计计数器回退识别重启；
+   - 汇总按 segment 累计，新增 `-AllowUnreachableAtEnd`。
+4. 优雅停止：
+   - Worker 轮询 `MarketData:StopFilePath`，排空 Raw/分钟线队列后退出；
+   - `finalize-marketdata-day.ps1` 优先优雅停止，超时才强制结束。
 
 ### Phase 3：P2 性能与无人值守
 

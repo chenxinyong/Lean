@@ -179,6 +179,13 @@ public sealed class ApiKeyAuthTests
                 new QuoteEvent(99m, 2, 101m, 3));
         }
 
+        public ValueTask<IReadOnlyList<MarketInstrument>> GetInstrumentsAsync(
+            string? exchange,
+            string? product,
+            string? symbol,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult<IReadOnlyList<MarketInstrument>>([]);
+
         public ValueTask<IReadOnlyList<MarketBar>> GetBarsAsync(
             InstrumentId instrument,
             BarResolution resolution,

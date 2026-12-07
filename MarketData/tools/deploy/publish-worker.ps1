@@ -49,6 +49,14 @@ Copy-Item `
     (Join-Path $PSScriptRoot "..\validate\check-marketdata.py") `
     $validateDestination `
     -Force
+Copy-Item `
+    (Join-Path $PSScriptRoot "..\validate\write-marketdata-summary.ps1") `
+    $validateDestination `
+    -Force
+Copy-Item `
+    (Join-Path $PSScriptRoot "..\validate\finalize-marketdata-day.ps1") `
+    $validateDestination `
+    -Force
 $commit = "unknown"
 try {
     $commit = (& git -C $repositoryRoot rev-parse --short HEAD)

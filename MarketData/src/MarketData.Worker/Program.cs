@@ -72,6 +72,9 @@ builder.Services
         options.StaleTickGraceSeconds >= 0,
         "MarketData:StaleTickGraceSeconds must be non-negative.")
     .Validate(options =>
+        !string.IsNullOrWhiteSpace(options.StopFilePath),
+        "MarketData:StopFilePath is required.")
+    .Validate(options =>
         TimeOnly.TryParse(options.ArchiveSchedule, out _),
         "MarketData:ArchiveSchedule must be a valid time.");
 builder.Services.AddSingleton<WorkerHealth>();
@@ -88,6 +91,8 @@ builder.Services.AddSingleton(provider =>
 builder.Services.AddSingleton<IMinuteBarStore>(provider =>
     provider.GetRequiredService<DuckDbRawMarketDataStore>());
 builder.Services.AddSingleton<IDerivedBarStore>(provider =>
+    provider.GetRequiredService<DuckDbRawMarketDataStore>());
+builder.Services.AddSingleton<IInstrumentStore>(provider =>
     provider.GetRequiredService<DuckDbRawMarketDataStore>());
 builder.Services.AddSingleton(provider =>
 {

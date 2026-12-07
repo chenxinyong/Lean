@@ -152,7 +152,8 @@ SignalR 时必须启用：
 
 3. 重启 `MarketDataWorker` 生效。
 
-`marketdata.read` 允许 `/api/schema`、`/api/bars`、`/api/archive/bars`；
+`marketdata.read` 允许 `/api/schema`、`/api/instruments`、`/api/bars`、
+`/api/archive/bars`；
 `marketdata.stream` 允许 `/hub/marketdata` 的 SignalR 批量流。配置多个 Key
 可以滚动轮换；删除条目后重启即吊销。
 

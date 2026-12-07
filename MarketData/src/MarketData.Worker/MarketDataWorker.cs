@@ -21,6 +21,7 @@ public sealed class MarketDataWorker : BackgroundService
     private readonly WorkerHealth _health;
     private readonly ILogger<MarketDataWorker> _logger;
     private readonly IHostEnvironment _environment;
+    private readonly IHostApplicationLifetime _hostApplicationLifetime;
     private readonly DuckDbRawMarketDataStore _store;
     private readonly MarketEventHub _eventHub;
     private readonly ParquetArchive _archive;
@@ -42,6 +43,7 @@ public sealed class MarketDataWorker : BackgroundService
     private readonly Dictionary<string, SubscriptionPlanItem> _archivePlan =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly InstrumentFreshnessTracker _freshness = new();
+    private readonly ShardReconnectTracker _reconnectTracker = new();
     private ITradingCalendar? _tradingCalendar;
     private SessionCalendar[] _sessionCalendars = [];
     private long _lastUniverseRefreshTicks;
@@ -51,6 +53,7 @@ public sealed class MarketDataWorker : BackgroundService
         WorkerHealth health,
         ILogger<MarketDataWorker> logger,
         IHostEnvironment environment,
+        IHostApplicationLifetime hostApplicationLifetime,
         DuckDbRawMarketDataStore store,
         MarketEventHub eventHub,
         ParquetArchive archive,
@@ -60,6 +63,8 @@ public sealed class MarketDataWorker : BackgroundService
         _health = health;
         _logger = logger;
         _environment = environment;
+        _hostApplicationLifetime = hostApplicationLifetime ??
+            throw new ArgumentNullException(nameof(hostApplicationLifetime));
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _eventHub = eventHub ?? throw new ArgumentNullException(nameof(eventHub));
         _archive = archive ?? throw new ArgumentNullException(nameof(archive));
@@ -131,6 +136,7 @@ public sealed class MarketDataWorker : BackgroundService
                 _archivePlan[PlanKey(item)] = item;
             }
 
+            await PersistInstrumentCatalogAsync(plan, stoppingToken);
             _freshness.UpdatePlan(plan);
             _sessionCalendars = BuildSessionCalendars(
                 _archivePlan.Values);
@@ -146,10 +152,20 @@ public sealed class MarketDataWorker : BackgroundService
                 "TD 合约发现完成：共 {Count} 个合约，{Shards} 个分片。",
                 plan.Count,
                 shardCount);
+            var shardDistribution = plan
+                .GroupBy(item => item.ShardIndex)
+                .OrderBy(group => group.Key)
+                .Select(group => $"分片{group.Key}={group.Count()}")
+                .ToArray();
+            _logger.LogInformation(
+                "订阅计划：{Count} 个合约，{Shards} 个分片，分布=[{Distribution}]。",
+                plan.Count,
+                shardCount,
+                string.Join(", ", shardDistribution));
             foreach (var item in plan)
             {
-                _logger.LogInformation(
-                    "订阅计划：合约={Instrument}，CTP={Contract}，到期={Expiry}，分片={Shard}。",
+                _logger.LogDebug(
+                    "订阅明细：合约={Instrument}，CTP={Contract}，到期={Expiry}，分片={Shard}。",
                     item.Definition.Key.Symbol,
                     item.Contract.InstrumentId,
                     item.Contract.Expiry?.ToString("yyyyMMdd") ?? "无",
@@ -285,6 +301,23 @@ public sealed class MarketDataWorker : BackgroundService
                     changed =>
                     {
                         _health.SetConnection(shardIndex, changed);
+                        var reconnect = _reconnectTracker.Observe(
+                            shardIndex,
+                            changed,
+                            shardItems.Length);
+                        if (reconnect is not null)
+                        {
+                            MarketDataLog.ShardReconnectCompleted(
+                                _logger,
+                                reconnect.Shard,
+                                reconnect.ReconnectCount,
+                                reconnect.Reason,
+                                reconnect.Contracts,
+                                Math.Round(
+                                    reconnect.Outage.TotalSeconds,
+                                    1));
+                        }
+
                         var state = DescribeConnectionState(changed.State);
                         switch (changed.State)
                         {
@@ -372,9 +405,12 @@ public sealed class MarketDataWorker : BackgroundService
                 _marketControllers.Add(controller);
                 _shardControllers[shardIndex] = controller;
                 _logger.LogInformation(
-                    "启动行情分片 {Shard}：订阅 {Count} 个合约 [{Instruments}]。",
+                    "启动行情分片 {Shard}：订阅 {Count} 个合约。",
                     shardIndex,
-                    shardItems.Length,
+                    shardItems.Length);
+                _logger.LogDebug(
+                    "分片 {Shard} 合约列表：[{Instruments}]。",
+                    shardIndex,
                     string.Join(
                         ", ",
                         shardItems.Select(item =>
@@ -410,6 +446,28 @@ public sealed class MarketDataWorker : BackgroundService
             var lastSummaryTicks = 0L;
             while (!stoppingToken.IsCancellationRequested)
             {
+                if (File.Exists(_options.StopFilePath))
+                {
+                    MarketDataLog.StopRequested(
+                        _logger,
+                        _options.StopFilePath);
+                    try
+                    {
+                        File.Delete(_options.StopFilePath);
+                    }
+                    catch (Exception exception) when (
+                        exception is IOException or UnauthorizedAccessException)
+                    {
+                        _logger.LogWarning(
+                            exception,
+                            "删除停止标记失败：{StopFile}。",
+                            _options.StopFilePath);
+                    }
+
+                    _hostApplicationLifetime.StopApplication();
+                    break;
+                }
+
                 var metrics = _writer.GetMetrics();
                 var barMetrics = _barWriter.GetMetrics();
                 if (metrics.Failure is not null)
@@ -733,7 +791,11 @@ public sealed class MarketDataWorker : BackgroundService
                 }
             }
 
-            _logger.LogInformation("所有行情分片已停止。");
+            _logger.LogInformation("所有行情分片已停止，开始排空写入队列。");
+            _logger.LogInformation(
+                "排空前进度：分钟线队列={BarQueue}，Raw 队列={RawQueue}。",
+                _barWriter?.GetMetrics().QueueDepth ?? 0,
+                _writer?.GetMetrics().QueueDepth ?? 0);
             try
             {
                 _tradingSession?.Dispose();
@@ -851,6 +913,7 @@ public sealed class MarketDataWorker : BackgroundService
         _options.DatabasePath = ResolvePath(_options.DatabasePath);
         _options.HealthPath = ResolvePath(_options.HealthPath);
         _options.ArchivePath = ResolvePath(_options.ArchivePath);
+        _options.StopFilePath = ResolvePath(_options.StopFilePath);
         if (!string.IsNullOrWhiteSpace(_options.ContractCachePath))
         {
             _options.ContractCachePath =
@@ -1080,6 +1143,7 @@ public sealed class MarketDataWorker : BackgroundService
             }
         }
 
+        await PersistInstrumentCatalogAsync(newPlan, cancellationToken);
         SetActivePlan(newPlan);
         foreach (var item in newPlan)
         {
@@ -1106,6 +1170,36 @@ public sealed class MarketDataWorker : BackgroundService
         _logger.LogInformation(
             "合约宇宙刷新完成：活跃订阅 {Count} 个合约。",
             newPlan.Count);
+    }
+
+    private async ValueTask PersistInstrumentCatalogAsync(
+        IReadOnlyCollection<SubscriptionPlanItem> plan,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var definitions = plan
+                .Select(item => item.Definition)
+                .DistinctBy(definition => definition.Id)
+                .ToArray();
+            await _store.UpsertInstrumentsAsync(
+                definitions,
+                cancellationToken);
+            _logger.LogInformation(
+                "合约映射已写入数据库：{Count} 个合约。",
+                definitions.Length);
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(
+                exception,
+                "合约映射写入失败，行情采集继续运行。");
+        }
     }
 
     private static string PlanKey(SubscriptionPlanItem item) =>

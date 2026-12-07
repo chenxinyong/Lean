@@ -4,8 +4,10 @@ Stops the local Worker, rebuilds minute/derived/day bars, and runs quality check
 
 .DESCRIPTION
 Intended for use after the 15:00 close. It waits briefly for queues to drain,
-stops the Worker recorded in worker.pid, rebuilds the requested instruments through
-MarketData.Rebuild, then runs check-marketdata.py and writes a final report.
+requests a graceful stop through the Worker stop file recorded in worker.pid,
+falls back to a forced stop only after the timeout, rebuilds the requested
+instruments through MarketData.Rebuild, then runs check-marketdata.py and
+writes a final report.
 
 .EXAMPLE
 .\finalize-marketdata-day.ps1 `
@@ -33,6 +35,9 @@ param(
     [string]$Python = "python",
 
     [Parameter(Mandatory = $false)]
+    [int]$StopTimeoutSeconds = 90,
+
+    [Parameter(Mandatory = $false)]
     [switch]$SkipStop
 )
 
@@ -40,6 +45,7 @@ $ErrorActionPreference = "Stop"
 $Root = [System.IO.Path]::GetFullPath($Root)
 $database = Join-Path $Root "data\market.duckdb"
 $pidPath = Join-Path $Root "worker.pid"
+$stopPath = Join-Path $Root "worker.stop"
 $reportPath = Join-Path $Root "final-report.md"
 $dailyPath = Join-Path $Root "daily-bars.md"
 
@@ -101,9 +107,26 @@ if (-not $SkipStop) {
         $process = Get-Process -Id $workerPid -ErrorAction SilentlyContinue
         if ($null -ne $process) {
             $stopResult = Wait-QueuesDrained
-            Stop-Process -Id $workerPid -Force
-            Wait-Process -Id $workerPid -Timeout 30 -ErrorAction SilentlyContinue
-            $stopResult = "$stopResult; stopped pid $workerPid"
+            Set-Content `
+                -Path $stopPath `
+                -Value "stop $(Get-Date -Format o)" `
+                -Encoding UTF8
+            $exited = $process.WaitForExit($StopTimeoutSeconds * 1000)
+            if ($exited) {
+                Remove-Item $stopPath -Force -ErrorAction SilentlyContinue
+                $stopResult = "$stopResult; graceful stop pid $workerPid"
+            }
+            else {
+                Stop-Process -Id $workerPid -Force
+                Wait-Process `
+                    -Id $workerPid `
+                    -Timeout 30 `
+                    -ErrorAction SilentlyContinue
+                Remove-Item $stopPath -Force -ErrorAction SilentlyContinue
+                $stopResult = (
+                    "$stopResult; graceful stop timeout " +
+                    "($StopTimeoutSeconds s), forced pid $workerPid")
+            }
         }
     }
 }

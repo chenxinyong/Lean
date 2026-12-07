@@ -206,5 +206,12 @@ public sealed class MarketPushServiceTests
             DateTimeOffset end,
             CancellationToken cancellationToken) =>
             ValueTask.FromResult<IReadOnlyList<MarketBar>>([]);
+
+        public ValueTask<IReadOnlyList<MarketInstrument>> GetInstrumentsAsync(
+            string? exchange,
+            string? product,
+            string? symbol,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult<IReadOnlyList<MarketInstrument>>([]);
     }
 }
