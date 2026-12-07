@@ -168,35 +168,32 @@ public sealed class FtdcMdSession : IDisposable
 
         try
         {
-            foreach (var batch in requested.Chunk(
-                _maxSubscriptionBatchSize))
-            {
-                // 每批单独计时，避免一个慢批次耗尽所有批次的等待时间。
-                using var timeout = new CancellationTokenSource(
-                    _subscriptionTimeout);
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-                    cancellationToken,
-                    timeout.Token);
-                var completions = batch
-                    .Select(instrumentId => _subscriptions[instrumentId])
-                    .ToArray();
-                var result = _adapter.SubscribeMarketData(batch);
-                if (result != 0)
+            await SubscriptionBatchExecutor.ExecuteAsync(
+                requested.Chunk(_maxSubscriptionBatchSize),
+                async (batch, token) =>
                 {
-                    foreach (var instrumentId in batch)
+                    var completions = batch
+                        .Select(instrumentId => _subscriptions[instrumentId])
+                        .ToArray();
+                    var result = _adapter.SubscribeMarketData(batch);
+                    if (result != 0)
                     {
-                        _subscriptions.TryRemove(instrumentId, out _);
+                        foreach (var instrumentId in batch)
+                        {
+                            _subscriptions.TryRemove(instrumentId, out _);
+                        }
+
+                        throw new InvalidOperationException(
+                            $"行情订阅请求返回错误码 {result}" +
+                            $"（{batch.Length} 个合约）。");
                     }
 
-                    throw new InvalidOperationException(
-                        $"行情订阅请求返回错误码 {result}" +
-                        $"（{batch.Length} 个合约）。");
-                }
-
-                await Task.WhenAll(
-                    completions.Select(completion => completion.Task))
-                    .WaitAsync(linked.Token);
-            }
+                    await Task.WhenAll(
+                        completions.Select(completion => completion.Task))
+                        .WaitAsync(token);
+                },
+                _subscriptionTimeout,
+                cancellationToken);
         }
         catch (OperationCanceledException) when (
             !cancellationToken.IsCancellationRequested)

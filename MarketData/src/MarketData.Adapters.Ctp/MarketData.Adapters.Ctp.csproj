@@ -6,4 +6,7 @@
     <ProjectReference Include="..\MarketData.Abstractions\MarketData.Abstractions.csproj" />
     <ProjectReference Include="..\MarketData.Core\MarketData.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="MarketData.Ctp.Tests" />
+  </ItemGroup>
 </Project>
