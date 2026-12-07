@@ -166,15 +166,17 @@ public sealed class FtdcMdSession : IDisposable
             return;
         }
 
-        using var timeout = new CancellationTokenSource(_subscriptionTimeout);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            timeout.Token);
         try
         {
             foreach (var batch in requested.Chunk(
                 _maxSubscriptionBatchSize))
             {
+                // 每批单独计时，避免一个慢批次耗尽所有批次的等待时间。
+                using var timeout = new CancellationTokenSource(
+                    _subscriptionTimeout);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken,
+                    timeout.Token);
                 var completions = batch
                     .Select(instrumentId => _subscriptions[instrumentId])
                     .ToArray();

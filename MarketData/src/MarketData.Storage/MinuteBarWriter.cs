@@ -31,7 +31,8 @@ public sealed class MinuteBarWriter : IAsyncDisposable
         int batchSize = 500,
         TimeSpan? flushInterval = null,
         InstrumentCatalog? catalog = null,
-        ITradingCalendar? tradingCalendar = null)
+        ITradingCalendar? tradingCalendar = null,
+        bool rebuildDerivedBars = true)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         if (queueCapacity <= 0 || batchSize <= 0)
@@ -44,7 +45,7 @@ public sealed class MinuteBarWriter : IAsyncDisposable
         _queueCapacity = queueCapacity;
         _batchSize = batchSize;
         _flushInterval = flushInterval ?? TimeSpan.FromSeconds(1);
-        _derivedRebuilder = derivedStore is null
+        _derivedRebuilder = derivedStore is null || !rebuildDerivedBars
             ? null
             : new DerivedBarRebuilder(
                 store,

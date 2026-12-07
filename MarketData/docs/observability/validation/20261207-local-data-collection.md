@@ -1,4 +1,4 @@
-# 2026-12-07 本地行情数据采集与可靠性验证
+﻿# 2026-12-07 本地行情数据采集与可靠性验证
 
 ## 1. 目标与原则
 
@@ -69,7 +69,7 @@ C:\MarketData\validation\20261207\
 具体合约以当日 TD 发现结果为准，不要使用已过期合约。
 
 ```powershell
-$env:MARKETDATA_CONTRACTS = "rb2701,au2602"  # 示例，按实际修改
+$env:MARKETDATA_CONTRACTS = "rb2701,au2702"  # 示例，按实际修改
 ```
 
 第二天再扩大到 5～10 个合约，确认稳定后再开启 `AutoDiscover`。
@@ -130,7 +130,7 @@ dotnet run --project MarketData\src\MarketData.Worker `
   --MarketData:UniverseRegistryPath=C:\MarketData\validation\20261207\data\universe.json `
   --MarketData:TradingCalendarPath=C:\Works\Github\Lean\MarketData\data\calendars `
   --MarketData:Instruments:0=rb2701 `
-  --MarketData:Instruments:1=au2602 `
+  --MarketData:Instruments:1=au2702 `
   --MarketData:AutoDiscover=false `
   --MarketData:ArchiveSchedule=23:59 `
   --Serilog:Path=C:\MarketData\validation\20261207\logs
@@ -339,3 +339,4 @@ C:\MarketData\validation\20261207\
 | Day 4+ | 30～50 客户端压测 | 推送队列、CPU、P95 达标 |
 
 第一天只回答一个问题：**原始行情是否可靠、完整、可解释**。不要同时扩大合约数和客户端数。
+

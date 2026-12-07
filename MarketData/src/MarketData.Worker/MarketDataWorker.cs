@@ -200,7 +200,8 @@ public sealed class MarketDataWorker : BackgroundService
                 _options.BarQueueCapacity,
                 Math.Max(1, _options.BatchSize / 10),
                 catalog: catalog,
-                tradingCalendar: _tradingCalendar);
+                tradingCalendar: _tradingCalendar,
+                rebuildDerivedBars: _options.LiveDerivedRebuild);
             _logger.LogInformation(
                 "写入器已启动：Raw 队列容量={RawQueue}，分钟线队列容量={BarQueue}。",
                 _options.RawQueueCapacity,
@@ -273,7 +274,9 @@ public sealed class MarketDataWorker : BackgroundService
                         eventSequence,
                         _options.MaxConsecutiveRejections,
                         _options.SubscriptionBatchSize,
-                        _tradingCalendar),
+                        _tradingCalendar,
+                        TimeSpan.FromSeconds(
+                            _options.SubscriptionTimeoutSeconds)),
                     new ExponentialBackoff(
                         TimeSpan.FromMilliseconds(
                             _options.ReconnectInitialMilliseconds),
@@ -382,6 +385,16 @@ public sealed class MarketDataWorker : BackgroundService
                 shardActivity?.SetTag(
                     "marketdata.instruments",
                     shardItems.Length);
+                if (shardIndex > 0 &&
+                    _options.SubscriptionBatchStaggerMilliseconds > 0)
+                {
+                    await Task.Delay(
+                        TimeSpan.FromMilliseconds(
+                            shardIndex *
+                            (long)_options.SubscriptionBatchStaggerMilliseconds),
+                        stoppingToken);
+                }
+
                 await controller.StartAsync(stoppingToken);
             }
 
@@ -393,6 +406,7 @@ public sealed class MarketDataWorker : BackgroundService
                 ref _lastUniverseRefreshTicks,
                 DateTimeOffset.Now.UtcTicks);
             var staleTickLoggedTicks = DateTimeOffset.MinValue.Ticks;
+            var staleTickGate = new StaleTickWarningGate();
             var lastSummaryTicks = 0L;
             while (!stoppingToken.IsCancellationRequested)
             {
@@ -532,9 +546,13 @@ public sealed class MarketDataWorker : BackgroundService
                     _health.ExpectedShardCount,
                     _health.ConnectedShardCount);
                 await _health.WriteAsync(_options.HealthPath, stoppingToken);
-                if (lastTick.HasValue &&
-                    localNow - lastTick.Value > TimeSpan.FromSeconds(60) &&
-                    inSession)
+                if (lastTick is { } lastTickValue &&
+                    staleTickGate.ShouldWarn(
+                        localNow,
+                        inSession,
+                        lastTickValue,
+                        TimeSpan.FromSeconds(_options.StaleTickGraceSeconds),
+                        TimeSpan.FromSeconds(60)))
                 {
                     var lastLogged = new DateTimeOffset(
                         Interlocked.Read(ref staleTickLoggedTicks),
@@ -544,8 +562,8 @@ public sealed class MarketDataWorker : BackgroundService
                     {
                         MarketDataLog.StaleTick(
                             _logger,
-                            (int)(localNow - lastTick.Value).TotalSeconds,
-                            lastTick.Value.ToString(
+                            (int)(localNow - lastTickValue).TotalSeconds,
+                            lastTickValue.ToString(
                                 "yyyy-MM-dd HH:mm:ss"));
                         Interlocked.Exchange(
                             ref staleTickLoggedTicks,

@@ -617,6 +617,54 @@ public sealed class DuckDbRawMarketDataStoreTests
     }
 
     [Test]
+    public async Task MinuteBarWriterCanSkipLiveDerivedRebuild()
+    {
+        var path = Path.Combine(_directory, "minute-writer-no-derived.duckdb");
+        var start = new DateTimeOffset(
+            2026,
+            12,
+            3,
+            9,
+            0,
+            0,
+            TimeSpan.FromHours(8));
+        var bars = Enumerable.Range(0, 5)
+            .Select(index => Bar(0, 3000m + index) with
+            {
+                Start = start.AddMinutes(index),
+                End = start.AddMinutes(index + 1),
+                Open = 3000m + index,
+                High = 3001m + index,
+                Low = 2999m + index,
+                Close = 3000m + index
+            })
+            .ToArray();
+        await using (var store = new DuckDbRawMarketDataStore(path))
+        await using (var writer = new MinuteBarWriter(
+            store,
+            store,
+            queueCapacity: 10,
+            batchSize: 100,
+            flushInterval: TimeSpan.FromMinutes(1),
+            rebuildDerivedBars: false))
+        {
+            foreach (var bar in bars)
+            {
+                Assert.That(writer.TryWrite(bar), Is.True);
+            }
+        }
+
+        await using var reopened = new DuckDbRawMarketDataStore(path);
+        var fiveMinute = await ReadDerivedBars(
+            reopened,
+            bars[0].Instrument,
+            BarResolution.FiveMinutes,
+            start,
+            start.AddMinutes(5));
+        Assert.That(fiveMinute, Is.Empty);
+    }
+
+    [Test]
     public async Task MinuteBarWriterRebuildsDerivedFromFullStoredRange()
     {
         var path = Path.Combine(_directory, "minute-writer-range.duckdb");

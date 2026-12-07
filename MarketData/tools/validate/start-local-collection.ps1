@@ -11,7 +11,7 @@ It never writes credentials to disk or prints their values.
 .\start-local-collection.ps1 `
   -WorkerDirectory C:\Works\Github\Lean\publish\worker-20261207 `
   -OutputRoot C:\MarketData\validation\20261207 `
-  -Contracts rb2701,au2602
+  -Contracts rb2701,au2702
 #>
 param(
     [Parameter(Mandatory = $false)]
@@ -21,7 +21,7 @@ param(
     [string]$OutputRoot = "C:\MarketData\validation\20261207",
 
     [Parameter(Mandatory = $false)]
-    [string[]]$Contracts = @("rb2701", "au2602"),
+    [string[]]$Contracts = @("rb2701", "au2702"),
 
     [Parameter(Mandatory = $false)]
     [switch]$AutoDiscover,
@@ -80,8 +80,15 @@ foreach ($name in $requiredEnvironment) {
         $missing += $name
     }
 }
-if ($missing.Count -gt 0) {
+$localConfiguration = Join-Path $env:LOCALAPPDATA 'FtdcNet.CTP\collector.json'
+if ($missing.Count -gt 0 -and -not (Test-Path $localConfiguration)) {
     throw "Missing environment variables: $($missing -join ', ')"
+}
+if ($missing.Count -gt 0) {
+    Write-Host (
+        "Environment variables missing ({0}); Worker will use {1}." -f
+        ($missing -join ', '),
+        $localConfiguration)
 }
 
 $listener = Get-NetTCPConnection `

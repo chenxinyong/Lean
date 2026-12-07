@@ -63,6 +63,15 @@ builder.Services
          !string.IsNullOrWhiteSpace(options.QualityReportPath)),
         "MarketData AutoDiscover configuration is invalid.")
     .Validate(options =>
+        options.SubscriptionTimeoutSeconds > 0,
+        "MarketData:SubscriptionTimeoutSeconds must be positive.")
+    .Validate(options =>
+        options.SubscriptionBatchStaggerMilliseconds >= 0,
+        "MarketData:SubscriptionBatchStaggerMilliseconds must be non-negative.")
+    .Validate(options =>
+        options.StaleTickGraceSeconds >= 0,
+        "MarketData:StaleTickGraceSeconds must be non-negative.")
+    .Validate(options =>
         TimeOnly.TryParse(options.ArchiveSchedule, out _),
         "MarketData:ArchiveSchedule must be a valid time.");
 builder.Services.AddSingleton<WorkerHealth>();

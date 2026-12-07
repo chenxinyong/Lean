@@ -42,6 +42,16 @@ public sealed class WorkerOptions
 
     public int SubscriptionBatchSize { get; set; } = 100;
 
+    /// <summary>
+    /// 每批订阅等待 CTP 确认的超时秒数，而不是所有批次共用一个超时。
+    /// </summary>
+    public int SubscriptionTimeoutSeconds { get; set; } = 15;
+
+    /// <summary>
+    /// 分片启动错峰间隔，毫秒。全市场多分片时避免同时冲击前置。
+    /// </summary>
+    public int SubscriptionBatchStaggerMilliseconds { get; set; }
+
     public int MaxConsecutiveRejections { get; set; } = 100;
 
     public string UniverseRegistryPath { get; set; } =
@@ -59,7 +69,18 @@ public sealed class WorkerOptions
 
     public int BatchSize { get; set; } = 2_000;
 
+    /// <summary>
+    /// 是否在分钟线写入后立即重建派生线。全市场高负载时应关闭，
+    /// 收盘后或按需重建。
+    /// </summary>
+    public bool LiveDerivedRebuild { get; set; } = true;
+
     public int HealthIntervalSeconds { get; set; } = 5;
+
+    /// <summary>
+    /// 交易节开始后的无行情告警宽限秒数，避免休市边界误报。
+    /// </summary>
+    public int StaleTickGraceSeconds { get; set; } = 60;
 
     public int ReconnectInitialMilliseconds { get; set; } = 1_000;
 
