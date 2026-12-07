@@ -67,22 +67,39 @@ public static class WorkerOptionsLoader
         string instrument)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instrument);
-        var normalized = instrument.Trim().ToUpperInvariant();
+        var trimmed = instrument.Trim();
+        var normalized = trimmed.ToUpperInvariant();
         var productLength = normalized.TakeWhile(char.IsLetter).Count();
         var suffix = normalized[productLength..];
-        var candidates = new List<string> { normalized };
+
+        // CTP 的 InstrumentID 区分大小写：SHFE 常见 rb2701/au2702，
+        // DCE/CZCE 常见大写。两种形式都尝试，不能只查大写。
+        var candidates = new List<string>
+        {
+            trimmed,
+            normalized,
+            normalized.ToLowerInvariant()
+        };
         if (suffix.Length == 4 &&
             suffix.All(char.IsDigit))
         {
-            candidates.Add(normalized[..productLength] + suffix[1..]);
+            AddCaseVariants(
+                normalized[..productLength] + suffix[1..]);
         }
         else if (suffix.Length == 3 &&
                  suffix.All(char.IsDigit))
         {
-            candidates.Add(normalized[..productLength] + "2" + suffix);
+            AddCaseVariants(
+                normalized[..productLength] + "2" + suffix);
         }
 
-        return candidates.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return candidates.Distinct(StringComparer.Ordinal).ToArray();
+
+        void AddCaseVariants(string value)
+        {
+            candidates.Add(value);
+            candidates.Add(value.ToLowerInvariant());
+        }
     }
 
     public static string? ResolveContractCachePath(WorkerOptions options)

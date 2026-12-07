@@ -234,6 +234,7 @@ Get-Content "$temp\logs\marketdata\marketdata-*.log" -Tail 100
 | MD 日志 `CTP 行情前置已断开：原因=4097` | 是否非交易时段用了 30011；前置是否关闭；是否应改用 40011 |
 | TD 日志 `event=3207`、`TD 登录超时（60 秒）` | 前置地址/端口；SimNow 服务窗口；账号是否被其他客户端占用 |
 | `NO_TICKS`，`/health` 正常 | 合约是否活跃；是否在交易时段；`拒绝行情快照` 是否增长 |
+| 日志 `TD 未返回合约 rb2701，改用本地合约缓存` | CTP InstrumentID 区分大小写：SHFE 常用小写 `rb2701`，大写 `RB2701` 查询返回 0；启动脚本/Worker 候选会同时尝试大小写 |
 | `FAIL`，`/health` 一直 503 | 看 `system-error` 与 `marketdata` 日志中的第一个异常 |
 | Worker 退出码 `1` | 表示致命失败（TD 超时、队列丢弃、写入失败）；按日志 `event=3905` 排查 |
 | `marketdata_raw_dropped_total` 增长 | DuckDB 写入、磁盘 IO、队列容量；这是数据缺失，必须补数 |

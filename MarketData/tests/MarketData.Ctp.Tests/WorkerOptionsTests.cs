@@ -44,6 +44,23 @@ public sealed class WorkerOptionsTests
     }
 
     [Test]
+    public void InstrumentQueryCandidatesPreserveCaseVariants()
+    {
+        var lower = WorkerOptionsLoader.GetInstrumentQueryCandidates("rb2701");
+        var upper = WorkerOptionsLoader.GetInstrumentQueryCandidates("RB2701");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(lower, Does.Contain("rb2701"));
+            Assert.That(lower, Does.Contain("RB2701"));
+            Assert.That(lower, Does.Contain("rb701"));
+            Assert.That(lower, Does.Contain("RB701"));
+            Assert.That(upper, Does.Contain("rb2701"));
+            Assert.That(upper, Does.Contain("RB2701"));
+        });
+    }
+
+    [Test]
     public void MissingRequiredCtpValueFailsWithoutIncludingValue()
     {
         var exception = Assert.Throws<InvalidOperationException>(() =>

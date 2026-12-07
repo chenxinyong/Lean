@@ -137,6 +137,17 @@ dotnet run --project MarketData\src\MarketData.Worker `
   --Serilog:Path=C:\MarketData\validation\20261207\logs
 ```
 
+全市场验证可直接使用 `-FullMarket`，脚本会传入 8 分片、Batch=50、
+每批超时 60 秒、分片错峰 2 秒、`LiveDerivedRebuild=false` 和
+`AutoDiscover=true`：
+
+```powershell
+.\MarketData\tools\validate\start-local-collection.ps1 `
+  -WorkerDirectory C:\Works\Github\Lean\publish\worker-v0.2.0-rc.6 `
+  -OutputRoot C:\MarketData\validation\20261208 `
+  -FullMarket
+```
+
 把示例合约替换为当日实际合约。启动后检查：
 
 ```powershell

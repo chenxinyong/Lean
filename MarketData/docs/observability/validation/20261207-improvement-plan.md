@@ -14,6 +14,11 @@
   - 采集器用本地模拟服务验证了重启分段（2 个 segment、识别 1 次重启）
     和 `-AllowUnreachableAtEnd` 的 `PASS_EXPECTED_STOP`；
   - `market_instruments` 写入/过滤查询和 `/api/instruments` 已有自动化测试；
+  - 夜盘 2 合约冒烟通过：20,298 Raw 事件、62 根 1min K 线、0 缺口/丢弃；
+  - TD 合约查询大小写问题已定位并修复：SHFE `rb2701`/`au2702` 小写可查，
+    大写返回 0；查询候选现在同时尝试原始大小写；
+  - `start-local-collection.ps1` 新增 `-FullMarket`，默认 8 分片、Batch=50、
+    Timeout=60s、Stagger=2000ms、`LiveDerivedRebuild=false`；
   - 优雅停止与 8 分片全市场实盘验证仍需下一交易时段确认。
 
 ## 1. 问题清单
