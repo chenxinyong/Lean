@@ -9,8 +9,11 @@
 
 | 任务 | 触发时间 | 实际开始 | 停止 | 输出目录 |
 | --- | --- | --- | --- | --- |
-| `MarketData-Night-20261208` | 20:50、21:10 备份 | 20:55 | 次日 02:35 | `C:\MarketData\validation\20261208-night` |
+| `MarketData-Night-20261208` | 21:09 | 21:10 | 次日 02:35 | `C:\MarketData\validation\20261208-night-fixed` |
 | `MarketData-Day-20261209` | 08:45、09:10 备份 | 08:50 | 15:05 | `C:\MarketData\validation\20261209` |
+
+> 2026-12-08 21:00 首次 rc.6 夜盘运行时，非夜盘合约的过期快照触发连续拒绝和重连；
+> 已用 rc.7 修复并从 21:10 重新开始，旧数据保留在 `20261208-night`。
 
 任务以当前用户交互式运行。采集期间保持 Windows 登录状态和电源开启；
 任务设置为 `StartWhenAvailable`，休眠唤醒后会补跑。
