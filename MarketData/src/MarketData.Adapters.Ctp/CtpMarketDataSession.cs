@@ -120,8 +120,19 @@ public sealed class CtpMarketDataSession : IMarketDataSession
             }
 
             var events = new List<MarketDataEnvelope>(3);
-            if (!_normalizer.TryNormalize(reader.Current, events, out var error))
+            if (!_normalizer.TryNormalize(
+                reader.Current,
+                events,
+                out var error,
+                out var rejection))
             {
+                // 全市场订阅在夜盘会收到没有夜盘的合约快照；
+                // 这是预期情况，不计入连续拒绝，也不应触发重连。
+                if (rejection == CtpNormalizationRejection.OutOfSession)
+                {
+                    continue;
+                }
+
                 var rejected = Interlocked.Increment(ref _consecutiveRejections);
                 _rejectedSnapshot?.Invoke(
                     error ?? "The snapshot was rejected.");

@@ -29,10 +29,18 @@ public sealed class CtpMarketEventNormalizer
     public bool TryNormalize(
         in CtpTickSnapshot snapshot,
         List<MarketDataEnvelope> events,
-        out string? error)
+        out string? error) =>
+        TryNormalize(snapshot, events, out error, out _);
+
+    public bool TryNormalize(
+        in CtpTickSnapshot snapshot,
+        List<MarketDataEnvelope> events,
+        out string? error,
+        out CtpNormalizationRejection rejection)
     {
         ArgumentNullException.ThrowIfNull(events);
         events.Clear();
+        rejection = CtpNormalizationRejection.None;
         var found = !string.IsNullOrWhiteSpace(snapshot.ExchangeId)
             ? _catalog.TryGetSupplierMapping(
                 "CTP",
@@ -46,6 +54,7 @@ public sealed class CtpMarketEventNormalizer
         if (!found)
         {
             Rejected++;
+            rejection = CtpNormalizationRejection.UnknownInstrument;
             error = $"找不到唯一的合约映射：" +
                 $"{snapshot.ExchangeId}/{snapshot.InstrumentId}。";
             return false;
@@ -55,6 +64,7 @@ public sealed class CtpMarketEventNormalizer
             !TryGetCalendar(instrument).TryResolve(exchangeTime, out var sessionMatch))
         {
             Rejected++;
+            rejection = CtpNormalizationRejection.OutOfSession;
             error = $"行情时间 {snapshot.ActionDay} {snapshot.UpdateTime} " +
                 $"不在合约 {snapshot.InstrumentId} 的配置交易时段内。";
             return false;
@@ -69,6 +79,7 @@ public sealed class CtpMarketEventNormalizer
             tradingDay != sessionMatch.TradingDay)
         {
             Rejected++;
+            rejection = CtpNormalizationRejection.TradingDayMismatch;
             error = $"CTP 交易日 {snapshot.TradingDay} 与解析出的交易日 " +
                 $"{sessionMatch.TradingDay:yyyyMMdd} 不一致。";
             return false;
@@ -78,6 +89,7 @@ public sealed class CtpMarketEventNormalizer
             exchangeTime < previousTime)
         {
             Rejected++;
+            rejection = CtpNormalizationRejection.OutOfOrder;
             error = $"合约 {snapshot.InstrumentId} 的行情乱序：" +
                 $"{exchangeTime:O} 早于 {previousTime:O}。";
             return false;

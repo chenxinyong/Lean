@@ -22,7 +22,7 @@
 流程：
 
 1. 启动 Web 监控 `http://127.0.0.1:8090/`；
-2. 启动 rc.6 Worker，使用 `-FullMarket`；
+2. 启动 rc.7 Worker，使用 `-FullMarket`；
 3. 等待 `/health` 200；
 4. 启动证据采集器；
 5. 每 30 分钟生成盘中 summary；

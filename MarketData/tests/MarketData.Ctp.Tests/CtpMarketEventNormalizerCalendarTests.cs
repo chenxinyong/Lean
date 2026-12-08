@@ -45,12 +45,16 @@ public sealed class CtpMarketEventNormalizerCalendarTests
         var accepted = normalizer.TryNormalize(
             Snapshot("20260213", "21:30:00", "20260224"),
             [],
-            out var error);
+            out var error,
+            out var rejection);
 
         Assert.Multiple(() =>
         {
             Assert.That(accepted, Is.False);
             Assert.That(error, Does.Contain("交易时段"));
+            Assert.That(
+                rejection,
+                Is.EqualTo(CtpNormalizationRejection.OutOfSession));
         });
     }
 

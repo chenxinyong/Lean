@@ -47,7 +47,7 @@ param(
 
     [Parameter(Mandatory = $false)]
     [string]$WorkerDirectory =
-        "C:\Works\Github\Lean\publish\worker-v0.2.0-rc.6",
+        "C:\Works\Github\Lean\publish\worker-v0.2.0-rc.7",
 
     [Parameter(Mandatory = $false)]
     [string]$Repo = "C:\Works\Github\Lean",

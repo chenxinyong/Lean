@@ -143,7 +143,7 @@ dotnet run --project MarketData\src\MarketData.Worker `
 
 ```powershell
 .\MarketData\tools\validate\start-local-collection.ps1 `
-  -WorkerDirectory C:\Works\Github\Lean\publish\worker-v0.2.0-rc.6 `
+  -WorkerDirectory C:\Works\Github\Lean\publish\worker-v0.2.0-rc.7 `
   -OutputRoot C:\MarketData\validation\20261208 `
   -FullMarket
 ```
