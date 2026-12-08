@@ -12,7 +12,8 @@
 | `validation/` | SimNow 自动化验证生成的报告 |
 | `validation/20261207-local-data-collection.md` | 2026-12-07 本地行情采集与可靠性验证清单 |
 | `../../tools/validate/simnow-validate.ps1` | SimNow Worker 端到端自动验证脚本 |
-| `../../tools/validate/start-local-collection.ps1` | 启动本地 Worker，写 `worker.pid` 和停止标记路径 |
+| `../../tools/validate/start-local-collection.ps1` | 启动本地 Worker，支持 `-FullMarket`、`worker.pid` 和停止标记 |
+| `../../tools/validate/run-marketdata-session.ps1` | 计划任务编排：启动、监控、盘中摘要、停止、质量报告 |
 | `../../tools/validate/collect-marketdata-evidence.ps1` | 对运行中的 Worker 采集 `/health`、`/metrics` 证据，识别进程重启 |
 | `../../tools/validate/write-marketdata-summary.ps1` | 从证据目录生成盘中/收盘汇总 |
 | `../../tools/validate/check-marketdata.py` | 离线检查 DuckDB Raw/分钟线质量 |
