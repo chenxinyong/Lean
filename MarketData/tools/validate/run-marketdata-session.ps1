@@ -477,10 +477,21 @@ try {
         }
         $collector.Refresh()
         $script:collectorExitCode = $collector.ExitCode
-        if ($null -eq $script:collectorExitCode) {
+        $summaryResult = Get-SummaryResult
+        if ($summaryResult -eq "PASS" -or
+            $summaryResult -eq "PASS_EXPECTED_STOP") {
+            $script:collectorExitCode = 0
+        }
+        elseif ($summaryResult -eq "WARN" -or
+                $summaryResult -eq "WARN_NO_TICKS") {
+            $script:collectorExitCode = 2
+        }
+        elseif ($null -eq $script:collectorExitCode) {
             $script:collectorExitCode = 1
         }
-        Write-Log "Collector exit code=$script:collectorExitCode"
+        Write-Log (
+            "Collector exit code=$script:collectorExitCode " +
+            "(summary=$summaryResult)")
     }
 
     if (Test-Path $databasePath) {
