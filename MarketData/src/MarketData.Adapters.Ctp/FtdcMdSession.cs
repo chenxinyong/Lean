@@ -17,6 +17,7 @@ public sealed class FtdcMdSession : IDisposable
     private readonly Channel<CtpTickSnapshot> _ticks;
     private readonly TimeSpan _loginTimeout;
     private readonly TimeSpan _subscriptionTimeout;
+    private readonly TimeSpan _subscriptionBatchDelay;
     private readonly int _maxSubscriptionBatchSize;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _subscriptions =
         new(StringComparer.OrdinalIgnoreCase);
@@ -40,17 +41,26 @@ public sealed class FtdcMdSession : IDisposable
         CtpSessionConnectionEvents? events = null,
         TimeSpan? loginTimeout = null,
         TimeSpan? subscriptionTimeout = null,
-        int subscriptionBatchSize = 100)
+        int subscriptionBatchSize = 100,
+        TimeSpan? subscriptionBatchDelay = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _events = events;
         _settings.Validate();
         _loginTimeout = loginTimeout ?? DefaultLoginTimeout;
         _subscriptionTimeout = subscriptionTimeout ?? DefaultSubscriptionTimeout;
+        _subscriptionBatchDelay = subscriptionBatchDelay ?? TimeSpan.Zero;
         if (subscriptionBatchSize <= 0)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(subscriptionBatchSize));
+        }
+
+        if (_subscriptionBatchDelay < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(subscriptionBatchDelay),
+                "订阅批次间隔不能为负数。");
         }
 
         _maxSubscriptionBatchSize = subscriptionBatchSize;
@@ -193,7 +203,8 @@ public sealed class FtdcMdSession : IDisposable
                         .WaitAsync(token);
                 },
                 _subscriptionTimeout,
-                cancellationToken);
+                cancellationToken,
+                _subscriptionBatchDelay);
         }
         catch (OperationCanceledException) when (
             !cancellationToken.IsCancellationRequested)

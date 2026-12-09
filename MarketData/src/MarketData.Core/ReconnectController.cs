@@ -14,6 +14,7 @@ public sealed class ReconnectController : IAsyncDisposable
     private readonly SemaphoreSlim _sessionGate = new(1, 1);
     private readonly Action<ConnectionStateChanged>? _stateChanged;
     private readonly Action<MarketDataEnvelope>? _marketEvent;
+    private readonly TimeSpan _stableResetAfter;
     private IMarketDataSession? _session;
     private CancellationTokenSource? _stop;
     private Task? _run;
@@ -23,13 +24,21 @@ public sealed class ReconnectController : IAsyncDisposable
         Func<IMarketDataSession> sessionFactory,
         ExponentialBackoff backoff,
         Action<ConnectionStateChanged>? stateChanged = null,
-        Action<MarketDataEnvelope>? marketEvent = null)
+        Action<MarketDataEnvelope>? marketEvent = null,
+        TimeSpan? stableResetAfter = null)
     {
         _sessionFactory = sessionFactory ??
             throw new ArgumentNullException(nameof(sessionFactory));
         _backoff = backoff ?? throw new ArgumentNullException(nameof(backoff));
         _stateChanged = stateChanged;
         _marketEvent = marketEvent;
+        _stableResetAfter = stableResetAfter ?? TimeSpan.FromSeconds(60);
+        if (_stableResetAfter <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(stableResetAfter),
+                "稳定重置时间必须大于 0。");
+        }
     }
 
     public void AddSubscription(string instrumentId)
@@ -181,6 +190,7 @@ public sealed class ReconnectController : IAsyncDisposable
     {
         var attempt = 0;
         var hasConnected = false;
+        var connectedAt = DateTimeOffset.MinValue;
         while (!cancellationToken.IsCancellationRequested)
         {
             attempt++;
@@ -213,13 +223,13 @@ public sealed class ReconnectController : IAsyncDisposable
                     }
 
                     _connected = true;
+                    connectedAt = DateTimeOffset.UtcNow;
                 }
                 finally
                 {
                     _sessionGate.Release();
                 }
 
-                attempt = 0;
                 hasConnected = true;
                 _stateChanged?.Invoke(new(
                     SessionConnectionState.Connected,
@@ -239,15 +249,27 @@ public sealed class ReconnectController : IAsyncDisposable
             }
             catch (Exception exception)
             {
+                var disconnectedAt = DateTimeOffset.UtcNow;
+                var stableFor = connectedAt == DateTimeOffset.MinValue
+                    ? TimeSpan.Zero
+                    : disconnectedAt - connectedAt;
+                if (stableFor >= _stableResetAfter)
+                {
+                    // 只有稳定运行一段时间后才重置退避；
+                    // 否则前置抖动会导致 1 秒重连风暴。
+                    attempt = 0;
+                }
+
                 var failedAttempt = Math.Max(1, attempt);
                 _stateChanged?.Invoke(new(
                     SessionConnectionState.Disconnected,
-                    DateTimeOffset.UtcNow,
+                    disconnectedAt,
                     exception.Message,
                     failedAttempt));
             }
             finally
             {
+                connectedAt = DateTimeOffset.MinValue;
                 await _sessionGate.WaitAsync(CancellationToken.None);
                 try
                 {

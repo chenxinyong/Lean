@@ -292,7 +292,9 @@ public sealed class MarketDataWorker : BackgroundService
                         _options.SubscriptionBatchSize,
                         _tradingCalendar,
                         TimeSpan.FromSeconds(
-                            _options.SubscriptionTimeoutSeconds)),
+                            _options.SubscriptionTimeoutSeconds),
+                        TimeSpan.FromMilliseconds(
+                            _options.SubscriptionBatchIntervalMilliseconds)),
                     new ExponentialBackoff(
                         TimeSpan.FromMilliseconds(
                             _options.ReconnectInitialMilliseconds),
@@ -396,7 +398,9 @@ public sealed class MarketDataWorker : BackgroundService
                             ref lastTickTicks,
                             marketEvent.Header.ExchangeTime.UtcTicks);
                         router.Route(marketEvent);
-                    });
+                    },
+                    TimeSpan.FromSeconds(
+                        _options.ReconnectStableResetSeconds));
                 foreach (var item in shardItems)
                 {
                     controller.AddSubscription(item.Contract.InstrumentId);

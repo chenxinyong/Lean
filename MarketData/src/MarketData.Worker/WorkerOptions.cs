@@ -52,6 +52,11 @@ public sealed class WorkerOptions
     /// </summary>
     public int SubscriptionBatchStaggerMilliseconds { get; set; }
 
+    /// <summary>
+    /// 同一分片内订阅批次之间的间隔，毫秒。重连恢复时降低前置瞬时压力。
+    /// </summary>
+    public int SubscriptionBatchIntervalMilliseconds { get; set; } = 200;
+
     public int MaxConsecutiveRejections { get; set; } = 100;
 
     public string UniverseRegistryPath { get; set; } =
@@ -87,9 +92,14 @@ public sealed class WorkerOptions
     /// </summary>
     public int StaleTickGraceSeconds { get; set; } = 60;
 
-    public int ReconnectInitialMilliseconds { get; set; } = 1_000;
+    public int ReconnectInitialMilliseconds { get; set; } = 2_000;
 
-    public int ReconnectMaximumMilliseconds { get; set; } = 30_000;
+    public int ReconnectMaximumMilliseconds { get; set; } = 60_000;
+
+    /// <summary>
+    /// 连接稳定运行多少秒后，下一次断线才重置指数退避。
+    /// </summary>
+    public int ReconnectStableResetSeconds { get; set; } = 60;
 
     public string ArchiveSchedule { get; set; } = "00:30";
 

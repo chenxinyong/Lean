@@ -69,6 +69,12 @@ builder.Services
         options.SubscriptionBatchStaggerMilliseconds >= 0,
         "MarketData:SubscriptionBatchStaggerMilliseconds must be non-negative.")
     .Validate(options =>
+        options.SubscriptionBatchIntervalMilliseconds >= 0,
+        "MarketData:SubscriptionBatchIntervalMilliseconds must be non-negative.")
+    .Validate(options =>
+        options.ReconnectStableResetSeconds > 0,
+        "MarketData:ReconnectStableResetSeconds must be positive.")
+    .Validate(options =>
         options.StaleTickGraceSeconds >= 0,
         "MarketData:StaleTickGraceSeconds must be non-negative.")
     .Validate(options =>
